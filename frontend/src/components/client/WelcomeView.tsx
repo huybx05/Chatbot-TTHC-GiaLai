@@ -27,11 +27,7 @@ export default function WelcomeView({
         />
         <h1 className="mb-3 text-center text-[26px] font-bold leading-tight text-text-primary md:text-[28px]">
           Xin chào! Tôi có thể hỗ trợ gì cho bạn.
-          {/* Xin chào! Bạn muốn tôi hỗ trợ tra cứu thủ tục nào lúc này. */}
         </h1>
-        {/* <p className="mb-8 max-w-[620px] text-center text-[16px] leading-relaxed text-text-secondary">
-          Hệ thống hỗ trợ tra cứu thủ tục hành chính.
-        </p> */}
 
         <div className="mb-8 w-full text-left">
           <div className="mb-3 flex items-center gap-2 px-1">

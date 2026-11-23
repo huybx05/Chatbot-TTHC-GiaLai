@@ -85,7 +85,7 @@ export default function ChatHeader({
         ) : null}
         <div className="flex items-center gap-2">
           <span className="text-[17px] font-semibold text-text-primary">
-            Hệ Thống Hỗ Trợ Tra Cứu Thủ Tục Hành Chính Tại Tỉnh Gia Lai
+            Chatbot AI Hỗ Trợ Tra Cứu Thủ Tục Hành Chính Tại Tỉnh Gia Lai
           </span>
         </div>
       </div>

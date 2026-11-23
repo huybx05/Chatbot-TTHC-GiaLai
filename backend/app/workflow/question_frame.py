@@ -118,6 +118,8 @@ class QuestionRequest(TypedDict):
     operation: RequestOperation
     subject_ref: int | None
     constraints: list[RequestConstraint]
+    #: Mô tả nghiệp vụ người dân muốn làm, dùng để tìm thủ tục theo ngữ nghĩa.
+    procedure_query: NotRequired[str]
     #: Nguyên văn cụm mô tả **tình huống** người dùng nêu cho ý này, ví dụ
     #: ``"cho thuê lại trong dự án xây dựng kinh doanh kết cấu hạ tầng"``.
     #: Chỉ ghi lại, **không** gán mã thủ tục/case_key; rỗng nếu câu không nêu tình huống.

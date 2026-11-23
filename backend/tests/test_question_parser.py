@@ -144,3 +144,17 @@ def test_parse_question_goi_model_va_cache(monkeypatch: pytest.MonkeyPatch) -> N
     assert second.cached is True
     assert second.tokens_in == 0
 
+
+
+def test_constraint_dung_value_van_chap_nhan_nhu_text() -> None:
+    """Mô hình đôi khi trả ``value`` thay vì ``text`` cho constraint.
+
+    Không được làm hỏng toàn bộ frame (và rơi về router luật) chỉ vì một alias
+    tên trường.
+    """
+    value = _frame()
+    value["requests"][0]["constraints"] = [
+        {"type": "agency", "value": "Bộ Nông nghiệp và Môi trường"}
+    ]
+    frame = qp.parse_frame(json.dumps(value, ensure_ascii=False))
+    assert frame["requests"][0]["constraints"][0]["text"] == "Bộ Nông nghiệp và Môi trường"

@@ -46,7 +46,7 @@ TIMEOUT_S = 45.0
 
 #: Số mục ngữ cảnh tối đa đưa vào lời dẫn. Sáu đoạn đã đủ cho một câu trả lời; nhiều hơn thì
 #: mô hình bắt đầu trộn các thủ tục khác nhau.
-TOI_DA_MUC = 12
+TOI_DA_MUC = 100_000
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -509,9 +509,14 @@ def build_citations(
     requests: Sequence[dict[str, Any]] = (),
     coverage: Sequence[dict[str, Any]] = (),
 ) -> tuple[dict[str, str], ...]:
-    """Nguồn ứng với từng mục — dùng **cùng** hàm chọn với :func:`build_context`."""
-    return tuple(
-        {
+    """Nguồn ứng với từng mục — dùng **cùng** hàm chọn với :func:`build_context`.
+
+    Dedupe theo URL/mã để danh sách cơ quan không tạo 25 citation giống hệt nhau.
+    """
+    ra: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for _, muc in _chon_evidence(evidence, requests, coverage, toi_da):
+        item = {
             "procedure_code": str(muc.get("procedure_code") or ""),
             "procedure_name": str(muc.get("procedure_name") or ""),
             "detail_url": str(muc.get("detail_url") or ""),
@@ -522,8 +527,27 @@ def build_citations(
                 else ""
             ),
         }
-        for _, muc in _chon_evidence(evidence, requests, coverage, toi_da)
-    )
+        if item["detail_url"] or item["procedure_code"] or item["document_code"]:
+            key = (
+                item["detail_url"],
+                item["procedure_code"],
+                item["document_code"],
+                item["section"],
+            )
+        else:
+            # Không có định danh nguồn: chỉ gộp khi nội dung thật sự trùng.
+            key = (
+                "",
+                "",
+                "",
+                item["section"],
+                str(muc.get("content") or ""),
+            )
+        if key in seen:
+            continue
+        seen.add(key)
+        ra.append(item)
+    return tuple(ra)
 
 
 def build_request_block(
@@ -792,7 +816,7 @@ def verify_contract(
     return issues
 
 
-def _clip_fallback_text(text: str, limit: int = 1200) -> str:
+def _clip_fallback_text(text: str, limit: int = 20_000) -> str:
     """Cắt fallback theo ranh giới câu/đoạn, không cắt giữa từ.
 
     Fallback chỉ dùng sau khi LLM đã retry thất bại; nếu buộc phải dùng thì
@@ -807,6 +831,264 @@ def _clip_fallback_text(text: str, limit: int = 1200) -> str:
         if index >= max(120, int(limit * 0.5)):
             return cut[: index + len(separator)].strip()
     return cut.rstrip() + "…"
+
+
+def _format_graph_list_row(content: str) -> str:
+    """Đổi dòng evidence thô thành một dòng Markdown dễ đọc."""
+    fields: dict[str, str] = {}
+    for part in content.split(" · "):
+        part = part.strip()
+        if ":" not in part:
+            continue
+        key, value = part.split(":", 1)
+        fields[key.strip().lower()] = value.strip()
+
+    code = (
+        fields.get("mã thủ tục")
+        or fields.get("mã thủ tục cha")
+        or fields.get("ma_thu_tuc")
+        or ""
+    )
+    name = (
+        fields.get("tên thủ tục")
+        or fields.get("tên thủ tục cha")
+        or fields.get("ten")
+        or ""
+    )
+    agency = fields.get("cơ quan") or fields.get("co_quan") or ""
+    detail_url = fields.get("xem chi tiết") or fields.get("detail_url") or ""
+
+    if code and name:
+        line = f"**{code}** — {name}"
+        if agency:
+            line += f" · Cơ quan: {agency}"
+        if detail_url:
+            line += f" · [Xem chi tiết]({detail_url})"
+        return line
+    return content
+
+
+AGENCY_FACET_LABELS = {
+    "implementing_agency": "Cơ quan thực hiện",
+    "coordinating_agency": "Cơ quan phối hợp",
+    "authorized_agency": "Cơ quan được ủy quyền",
+}
+
+
+def build_field_empty_answer(
+    requests: Sequence[dict[str, Any]],
+    *,
+    agency: str = "",
+) -> str:
+    field = ""
+    for request in requests:
+        for constraint in request.get("constraints") or []:
+            if str(constraint.get("type") or "") == "field":
+                field = str(constraint.get("text") or "").strip()
+                break
+        if field:
+            break
+    if not field:
+        return ""
+    owner = f"**{agency}**" if agency else "Dữ liệu"
+    return (
+        f"{owner} không có thủ tục nào thuộc lĩnh vực **{field}**."
+    )
+
+
+def build_field_list_answer(
+    evidence: Sequence[dict[str, Any]],
+    *,
+    requests: Sequence[dict[str, Any]] = (),
+    coverage: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Render danh sách thủ tục đã lọc theo lĩnh vực/cơ quan."""
+    if not requests or not evidence:
+        return ""
+    if not any(
+        any(
+            str(item.get("type") or "") == "field"
+            for item in (request.get("constraints") or [])
+        )
+        for request in requests
+    ):
+        return ""
+    if any(
+        str(item.get("source") or "") != "fact_lookup"
+        and str(item.get("kind") or "") != "fact"
+        for item in evidence
+    ):
+        return ""
+    rows = [
+        _format_graph_list_row(" ".join(str(item.get("content") or "").split()))
+        for item in evidence
+        if str(item.get("content") or "").strip()
+    ]
+    if not rows:
+        return ""
+    body = "\n".join(f"- {row}" for row in rows)
+    return f"**Có {len(rows)} kết quả:**\n{body}"
+
+
+def build_procedure_search_answer(
+    evidence: Sequence[dict[str, Any]],
+    *,
+    requests: Sequence[dict[str, Any]] = (),
+    coverage: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Trả thủ tục phù hợp nhất cho câu mô tả nghiệp vụ.
+
+    Không để model biến câu "tôi muốn tách đất" thành danh sách toàn bộ thủ tục
+    của cơ quan. Top-1 đã được xếp hạng và lọc ACTIVE ở tầng tìm kiếm.
+    """
+    if not requests or not evidence:
+        return ""
+    if not any(str(item.get("procedure_query") or "").strip() for item in requests):
+        return ""
+    if any(
+        str(item.get("facet") or "")
+        in {
+            "required_documents",
+            "steps",
+            "submission_method",
+            "receiving_agency",
+            "processing_time",
+            "fee",
+            "result",
+            "result_delivery",
+            "requirements",
+            "legal_basis",
+        }
+        for item in requests
+    ):
+        return ""
+    if any(
+        str(item.get("source") or "") != "hybrid"
+        and str(item.get("kind") or "") != "chunk"
+        for item in evidence
+    ):
+        return ""
+
+    seen: set[str] = set()
+    for item in evidence:
+        code = str(item.get("procedure_code") or "").strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        name = str(item.get("procedure_name") or "").strip() or code
+        lines = [f"**Thủ tục phù hợp:** **{name}** (mã {code})"]
+        detail_url = str(item.get("detail_url") or "").strip()
+        if detail_url:
+            lines.append("")
+            lines.append(f"[Xem chi tiết thủ tục]({detail_url})")
+        return "\n".join(lines)
+    return ""
+
+
+def build_agency_answer(
+    evidence: Sequence[dict[str, Any]],
+    *,
+    requests: Sequence[dict[str, Any]] = (),
+    coverage: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Render đầy đủ danh sách cơ quan từ PostgreSQL, không qua LLM.
+
+    Graph từng trả tên cơ quan bị cắt vì chuỗi nối quá dài. Bảng
+    ``procedure_agencies`` giữ từng cơ quan thành dòng riêng; renderer này in
+    hết, không giới hạn số dòng.
+    """
+    if not requests or not evidence:
+        return ""
+    if any(
+        str(item.get("operation") or "") != "get"
+        or str(item.get("facet") or "") not in AGENCY_FACET_LABELS
+        for item in requests
+    ):
+        return ""
+    if any(
+        str(item.get("source") or "") != "fact_lookup"
+        and str(item.get("kind") or "") != "fact"
+        for item in evidence
+    ):
+        return ""
+
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for item in evidence:
+        content = " ".join(str(item.get("content") or "").split())
+        agency = content.removeprefix("Cơ quan:").strip()
+        if not agency:
+            continue
+        key = (
+            str(item.get("procedure_code") or ""),
+            str(item.get("procedure_name") or ""),
+            str(item.get("detail_url") or ""),
+        )
+        groups.setdefault(key, []).append(agency)
+
+    if not groups:
+        return ""
+    facet = str(requests[0].get("facet") or "")
+    label = AGENCY_FACET_LABELS.get(facet, "Cơ quan")
+    blocks: list[str] = []
+    for (code, name, detail_url), agencies in groups.items():
+        title = f"**{name or code}**" if name else f"**{code}**"
+        if code and name:
+            title += f" (mã {code})"
+        lines = [f"Thủ tục {title} — **{label.lower()}**:", ""]
+        lines.extend(f"- **{agency}**" for agency in dict.fromkeys(agencies))
+        if detail_url:
+            lines.append("")
+            lines.append(f"[Xem chi tiết thủ tục]({detail_url})")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def build_graph_list_answer(
+    evidence: Sequence[dict[str, Any]],
+    *,
+    requests: Sequence[dict[str, Any]] = (),
+    coverage: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Render **đầy đủ** danh sách Graph, không qua LLM.
+
+    Câu đếm/liệt kê có dữ liệu cấu trúc thì không cần mô hình viết lại. Cách này
+    tránh việc model tự hỏi lại dù evidence đã có, và tránh cắt danh sách theo
+    ``TOI_DA_MUC``. Chỉ dùng khi **tất cả** ý là ``list`` và mọi evidence đều
+    đến từ Graph.
+    """
+    if not requests or not evidence:
+        return ""
+    if any(str(item.get("operation") or "") != "list" for item in requests):
+        return ""
+    if any(
+        str(item.get("source") or "") != "graph"
+        and str(item.get("kind") or "") != "graph"
+        for item in evidence
+    ):
+        return ""
+
+    total = 0
+    rows: list[str] = []
+    for item in evidence:
+        content = " ".join(str(item.get("content") or "").split())
+        if not content:
+            continue
+        match = re.search(r"^Tổng số:\s*(\d+)\s*", content)
+        if match:
+            total = max(total, int(match.group(1)))
+            content = content[match.end() :].strip()
+        # Dòng tổng hợp (COUNT) không phải một thủ tục; bỏ để không đếm dư.
+        if not content or (
+            "số thủ tục:" in content.lower()
+            and "mã thủ tục" not in content.lower()
+        ):
+            continue
+        rows.append(_format_graph_list_row(content))
+    if not rows:
+        return ""
+    total = total or len(rows)
+    body = "\n".join(f"- {row}" for row in rows)
+    return f"**Có {total} kết quả:**\n{body}"
 
 
 def build_fallback_answer(
@@ -841,7 +1123,10 @@ def build_fallback_answer(
             phan.append(f"**{label}**: {trang_thai}.")
             continue
         dong = [f"**{label}**"]
-        for muc in muc_cua_y[:2]:
+        # Fallback của câu liệt kê phải giữ đủ các dòng evidence (tối đa 20),
+        # không cắt còn 2 dòng. Với câu nội dung, 2 mục là đủ; với danh sách
+        # thủ tục, cắt 2 dòng làm mất chính thứ người dùng yêu cầu.
+        for muc in muc_cua_y:
             noi_dung = " ".join(str(muc.get("content") or "").split())
             if noi_dung:
                 dong.append(f"- {_clip_fallback_text(noi_dung)}")
@@ -1096,6 +1381,66 @@ async def sinh(
     Không bao giờ trả câu trả lời rỗng mà không nói lý do: nơi gọi cần biết để hiện bằng chứng
     thay vì một khung trống.
     """
+    field_text = build_field_list_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if field_text:
+        return AnswerResult(
+            text=field_text,
+            citations=build_citations(
+                evidence, requests=requests, coverage=coverage
+            ),
+            ms=0,
+            tokens_in=0,
+            tokens_out=0,
+            model="deterministic_field_list",
+        )
+
+    procedure_text = build_procedure_search_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if procedure_text:
+        return AnswerResult(
+            text=procedure_text,
+            citations=build_citations(
+                evidence[:1], requests=requests, coverage=coverage
+            ),
+            ms=0,
+            tokens_in=0,
+            tokens_out=0,
+            model="deterministic_procedure_search",
+        )
+
+    agency_text = build_agency_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if agency_text:
+        return AnswerResult(
+            text=agency_text,
+            citations=build_citations(
+                evidence, requests=requests, coverage=coverage
+            ),
+            ms=0,
+            tokens_in=0,
+            tokens_out=0,
+            model="deterministic_agency",
+        )
+
+    graph_list = build_graph_list_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if graph_list:
+        return AnswerResult(
+            text=graph_list,
+            citations=build_citations(
+                evidence, requests=requests, coverage=coverage
+            ),
+            ms=0,
+            tokens_in=0,
+            tokens_out=0,
+            model="deterministic_graph_list",
+        )
+
     if _is_document_request(requests):
         text = build_required_documents_answer(
             evidence,
@@ -1195,6 +1540,34 @@ async def sinh_stream(
     Ném :class:`AnswerError` nếu **chưa** phát được mẩu nào (lỗi cấu hình, mạng, mô hình trả
     rỗng) — nơi gọi cần biết để nói lý do thay vì im lặng. Lỗi giữa dòng thì dừng generator.
     """
+    field_text = build_field_list_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if field_text:
+        yield field_text
+        return
+
+    procedure_text = build_procedure_search_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if procedure_text:
+        yield procedure_text
+        return
+
+    agency_text = build_agency_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if agency_text:
+        yield agency_text
+        return
+
+    graph_list = build_graph_list_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if graph_list:
+        yield graph_list
+        return
+
     if _is_document_request(requests):
         text = build_required_documents_answer(
             evidence,
@@ -1290,6 +1663,11 @@ __all__ = [
     "build_citations",
     "build_context",
     "build_fallback_answer",
+    "build_graph_list_answer",
+    "build_agency_answer",
+    "build_field_empty_answer",
+    "build_field_list_answer",
+    "build_procedure_search_answer",
     "build_request_block",
     "verify_contract",
     "build_messages",

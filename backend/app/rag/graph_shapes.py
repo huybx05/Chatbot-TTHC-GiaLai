@@ -374,9 +374,6 @@ SHAPES: dict[str, Shape] = {
         returns=(
             ("ma_thu_tuc", "p.key"),
             ("ten", "p.ten"),
-            ("ten_goi", "e1.component_name"),
-            ("source_code", "e1.source_code"),
-            ("source_url", "e1.source_url"),
             ("detail_url", "p.detail_url"),
         ),
         order_by="ma_thu_tuc",
@@ -470,6 +467,21 @@ SHAPES: dict[str, Shape] = {
         anchor_code=False,
         group_var="x",
         count_var="p",
+        returns=(("co_quan", "g.name"), ("so_thu_tuc", "__COUNT__")),
+        order_by="so_thu_tuc DESC, co_quan",
+    ),
+    # Một thủ tục đã biết mã → cơ quan ban hành → đếm toàn bộ thủ tục của cơ quan đó.
+    # Đây là phép ghép hai bước, không phải COUNT_BY_AGENCY thông thường (không có
+    # sẵn tên cơ quan để lọc).
+    "COUNT_AFTER_AGENCY": Shape(
+        kind=AGGREGATE,
+        steps=(
+            Step(rels=("BAN_HANH_BOI",), label="CoQuan"),
+            Step(rels=("BAN_HANH_BOI",), label="ThuTuc", direction="in"),
+        ),
+        anchor_code=True,
+        group_var="x",
+        count_var="y",
         returns=(("co_quan", "g.name"), ("so_thu_tuc", "__COUNT__")),
         order_by="so_thu_tuc DESC, co_quan",
     ),

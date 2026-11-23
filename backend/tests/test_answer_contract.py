@@ -338,3 +338,98 @@ def test_verifier_required_documents_dung_evidence_khong_bat_nhan_tu_khoa() -> N
         coverage=[{"request_index": 0, "status": "covered", "facet": "required_documents"}],
     )
     assert "missing_covered_facet:required_documents" not in issues
+
+
+def test_graph_list_answer_giu_day_du_cac_dong() -> None:
+    requests = [
+        {
+            "text": "liệt kê",
+            "facet": "issuing_agency",
+            "operation": "list",
+            "subject_ref": 0,
+        }
+    ]
+    evidence = [
+        {
+            "kind": "graph",
+            "source": "graph",
+            "section_type": "PROCEDURES_BY_AGENCY",
+            "content": f"Tổng số: 3 Mã thủ tục: 1.00000{i} · Tên thủ tục: A{i} · Xem chi tiết: https://x/{i}",
+        }
+        for i in range(3)
+    ]
+    text = answer.build_graph_list_answer(evidence, requests=requests)
+    assert text.startswith("**Có 3 kết quả:**")
+    assert text.count("**1.00000") == 3
+    assert "[Xem chi tiết](https://x/2)" in text
+
+
+def test_procedure_search_answer_chi_tra_top1() -> None:
+    requests = [
+        {
+            "facet": "general_info",
+            "operation": "list",
+            "procedure_query": "tách một lô đất thành hai lô",
+        }
+    ]
+    evidence = [
+        {
+            "kind": "chunk",
+            "source": "hybrid",
+            "procedure_code": "1.115343",
+            "procedure_name": "Tách thửa hoặc hợp thửa đất",
+            "detail_url": "https://example.test/1",
+            "content": "nội dung",
+        },
+        {
+            "kind": "chunk",
+            "source": "hybrid",
+            "procedure_code": "1.999999",
+            "procedure_name": "Thủ tục khác",
+            "detail_url": "https://example.test/2",
+            "content": "nội dung",
+        },
+    ]
+    text = answer.build_procedure_search_answer(evidence, requests=requests)
+    assert "1.115343" in text
+    assert "1.999999" not in text
+    assert "https://example.test/1" in text
+
+
+def test_field_list_rong_tra_loi_khong_co() -> None:
+    text = answer.build_field_empty_answer(
+        [
+            {
+                "constraints": [
+                    {"type": "field", "text": "Hỗ trợ doanh nghiệp nhỏ và vừa"}
+                ]
+            }
+        ],
+        agency="Bộ Công Thương",
+    )
+    assert "Bộ Công Thương" in text
+    assert "không có thủ tục nào" in text
+
+
+def test_field_list_answer_giu_du_cac_dong() -> None:
+    requests = [
+        {
+            "constraints": [
+                {"type": "field", "text": "Hỗ trợ doanh nghiệp nhỏ và vừa"}
+            ]
+        }
+    ]
+    evidence = [
+        {
+            "kind": "fact",
+            "source": "fact_lookup",
+            "content": (
+                f"Mã thủ tục: 1.00000{i} · Tên thủ tục: A{i} "
+                f"· Cơ quan: Bộ Tài chính · Xem chi tiết: https://x/{i}"
+            ),
+        }
+        for i in range(3)
+    ]
+    text = answer.build_field_list_answer(evidence, requests=requests)
+    assert text.startswith("**Có 3 kết quả:**")
+    assert text.count("**1.00000") == 3

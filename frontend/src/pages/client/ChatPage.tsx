@@ -198,12 +198,6 @@ function assistantMessage(response: ChatResponse): AssistantMessage {
     author: "Gia Lai Chatbot",
     // Không hiện mã TTHC dưới tên trợ lý nữa: mã đã nằm trong danh sách nguồn và trong câu
     // trả lời khi cần. Chỉ giữ ghi chú **về hành động** mà người dùng phải làm.
-    authorNote:
-      response.status === "clarify"
-        ? "Cần bạn mô tả lại"
-        : response.status === "abstained"
-          ? "Chưa trả lời được"
-          : undefined,
     icon: "logo",
     blocks,
   };
@@ -240,6 +234,8 @@ export default function ChatPage() {
   const [defaultSuggestions, setDefaultSuggestions] =
     useState<SuggestedQuestion[]>(SUGGESTED_QUESTIONS.slice(0, 3));
   const [isSending, setIsSending] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const stopRequestedRef = useRef(false);
 
   const applySuggestions = (
     items: { id: string; question: string }[] | undefined,
@@ -613,6 +609,9 @@ export default function ChatPage() {
     setPrefill("");
     setPendingOptions([]);
     setIsSending(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    stopRequestedRef.current = false;
 
     const requestPayload = hasServerSession
       ? {
@@ -667,6 +666,10 @@ export default function ChatPage() {
     };
 
     const dongHo = window.setInterval(() => {
+      if (stopRequestedRef.current) {
+        hangDoi = "";
+        return;
+      }
       if (!hangDoi) return;
       daHien += hangDoi.slice(0, MOI_NHIP);
       hangDoi = hangDoi.slice(MOI_NHIP);
@@ -677,7 +680,7 @@ export default function ChatPage() {
     const doiHienHet = () =>
       new Promise<void>((resolve) => {
         const kiem = window.setInterval(() => {
-          if (!hangDoi) {
+          if (!hangDoi || stopRequestedRef.current) {
             window.clearInterval(kiem);
             resolve();
           }
@@ -698,10 +701,26 @@ export default function ChatPage() {
             // Truy xuất xong, mô hình bắt đầu viết: đổi nhãn để người dùng biết đang ở bước nào.
             replaceMessage(conversationId, { ...dangTraLoi, phase: "answering" });
           },
+          signal: controller.signal,
         },
       );
 
       await doiHienHet();
+
+      if (stopRequestedRef.current) {
+        const partial = (daHien + hangDoi).trim();
+        replaceMessage(conversationId, {
+          ...dangTraLoi,
+          phase: undefined,
+          blocks: [
+            {
+              kind: "paragraph",
+              text: partial || "Đã dừng trả lời.",
+            },
+          ],
+        });
+        return;
+      }
 
       // Chốt lại bằng bản đầy đủ: có nguồn, có mã thủ tục, và chữ đã đồng bộ với `done`.
       const cuoi: ChatResponse = {
@@ -722,6 +741,22 @@ export default function ChatPage() {
       if (cuoi.status === "clarify") setPendingOptions([]);
 
     } catch (error) {
+      if (controller.signal.aborted) {
+        daHien += hangDoi;
+        hangDoi = "";
+        const partial = daHien.trim();
+        replaceMessage(conversationId, {
+          ...dangTraLoi,
+          phase: undefined,
+          blocks: [
+            {
+              kind: "paragraph",
+              text: partial || "Đã dừng trả lời.",
+            },
+          ],
+        });
+        return;
+      }
       const thong_diep =
         error instanceof Error ? error.message : "Không thể kết nối tới máy chủ.";
       if (error instanceof ApiError && error.status === 401 && !currentUser) {
@@ -740,6 +775,7 @@ export default function ChatPage() {
       });
     } finally {
       window.clearInterval(dongHo);
+      abortRef.current = null;
       setIsSending(false);
     }
   };
@@ -750,6 +786,11 @@ export default function ChatPage() {
    * Ghép **nhãn + mã** chứ không gửi mỗi mã: mã trần sẽ bị hiểu là câu hỏi tra thuộc tính,
    * còn "tên thủ tục (mã …)" là câu hỏi đầy đủ mà bộ định danh xử lý được.
    */
+  const handleStop = () => {
+    stopRequestedRef.current = true;
+    abortRef.current?.abort();
+  };
+
   const handlePickOption = (option: ClarifyOption) => {
     if (isSending) return;
     const cau = option.value ? `${option.label} (mã ${option.value})` : option.label;
@@ -926,6 +967,7 @@ export default function ChatPage() {
                   prefill={prefill}
                   placeholder="Nhập câu hỏi..."
                   onSend={handleSend}
+                  onStop={handleStop}
                   disabled={isSending}
                 />
                 <p className="mt-2 text-center text-[12px] text-text-secondary">

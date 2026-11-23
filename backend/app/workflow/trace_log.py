@@ -19,7 +19,7 @@ from uuid import uuid4
 
 _LOCK = threading.Lock()
 _ROOT = Path(__file__).resolve().parents[3]
-_MAX_ANSWER_CHARS = 3000
+_MAX_ANSWER_CHARS = 30_000
 _MAX_CONTENT_CHARS = 300
 _MAX_ERROR_CHARS = 1200
 _MAX_LIST_ITEMS = 6

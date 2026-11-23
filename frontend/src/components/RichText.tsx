@@ -52,11 +52,27 @@ function render_inline(
   fileMap?: Record<string, ProcedureDocument>,
   keyPrefix = "",
 ): ReactNode[] {
-  const parts = chu.split(/(\*\*[^*]+\*\*|\{\{file:[^}]+\}\})/g);
+  const parts = chu.split(
+    /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)]+\)|\{\{file:[^}]+\}\})/g,
+  );
   return parts
     .map((part, index) => {
       if (part.startsWith("**") && part.endsWith("**")) {
         return <strong key={`${keyPrefix}-bold-${index}`}>{part.slice(2, -2)}</strong>;
+      }
+      const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+      if (link) {
+        return (
+          <a
+            key={`${keyPrefix}-link-${index}`}
+            href={link[2]}
+            target="_blank"
+            rel="noreferrer"
+            className="text-primary underline decoration-primary/40 underline-offset-2 hover:text-orange-700"
+          >
+            {link[1]}
+          </a>
+        );
       }
       const marker = part.match(/^\{\{file:([^}]+)\}\}$/);
       if (marker) {

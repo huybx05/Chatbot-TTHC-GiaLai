@@ -130,6 +130,32 @@ KET_CUC = {
 }
 
 
+def _co_entity_lam_chu_the(
+    frame: dict[str, Any] | None,
+    groundings: list[Any],
+) -> bool:
+    """Câu đếm/liệt kê theo một thực thể đã grounding thì không phải câu mơ hồ thủ tục.
+
+    Resolver vector vẫn có thể trả vài thủ tục gần nhau vì câu có chữ "thủ tục",
+    nhưng chủ thể thật là cơ quan/lĩnh vực/cấp. Không được biến câu
+    "liệt kê thủ tục của UBND tỉnh Gia Lai" thành câu hỏi lại thủ tục.
+    """
+    if not frame:
+        return False
+    aggregate = any(
+        str(request.get("operation") or "") in {"list", "count"}
+        for request in (frame.get("requests") or [])
+    )
+    if not aggregate:
+        return False
+    return any(
+        str(getattr(item, "status", "")) == "resolved"
+        and str(getattr(item, "type", ""))
+        in {"agency", "field", "administrative_level", "domain_group"}
+        for item in groundings
+    )
+
+
 def _thieu_tien_ngu(
     question: str,
     resolution: resolve.Resolution,
@@ -346,7 +372,8 @@ async def node_router(state: AgentState) -> dict[str, Any]:
         original_question=str(state.get("original_question") or cau),
         get_vector=nguon_vector.get,
     )
-    quyet_dinh = _abstain_khi_co_lua_chon(quyet_dinh, ket_qua)
+    if not _co_entity_lam_chu_the(frame, groundings):
+        quyet_dinh = _abstain_khi_co_lua_chon(quyet_dinh, ket_qua)
     forced = str(state.get("force_branch") or "")
     if forced in {Branch.GRAPH.value, Branch.HYBRID.value}:
         quyet_dinh = replace(
@@ -806,6 +833,26 @@ async def node_ket_thuc(state: AgentState) -> dict[str, Any]:
     )
     if answered:
         patch["answered_procedure"] = answered
+    elif (
+        str(patch.get("outcome") or ket_cuc.value) == Outcome.ANSWERED.value
+        and state.get("evidence")
+        and any(
+            str(task.get("intent") or "") == "FIND_PROCEDURE"
+            for task in ((state.get("plan") or {}).get("tasks") or [])
+        )
+    ):
+        # Procedure search đã chọn top-1 nhưng không có grounding/resolution.
+        # Vẫn phải ghi thủ tục đã trả lời vào memory để câu sau "thủ tục này"
+        # dùng lại đúng ngữ cảnh.
+        first = state["evidence"][0]
+        code = str(first.get("procedure_code") or "").strip()
+        if code:
+            patch["answered_procedure"] = {
+                "code": code,
+                "name": str(first.get("procedure_name") or code),
+                "source": "procedure_search",
+                "evidence_count": len(state["evidence"]),
+            }
     return patch
 
 
@@ -851,6 +898,7 @@ def _plan_from_state(state: AgentState) -> planner.Plan:
             subject_key=str(item.get("subject_key") or ""),
             subject_kind=str(item.get("subject_kind") or ""),
             constraints=tuple(item.get("constraints") or ()),
+            procedure_query=str(item.get("procedure_query") or ""),
         )
         for item in data.get("tasks") or []
     ]
@@ -950,6 +998,22 @@ async def node_thuc_thi(state: AgentState) -> dict[str, Any]:
             if item.status == executor.STATUS_EMPTY and item.facet
         ]
         if empty_facets:
+            field_answer = ""
+            for task in ((state.get("plan") or {}).get("tasks") or []):
+                if str(task.get("tool") or "") == planner.TOOL_FIELD_LIST:
+                    field_answer = answer.build_field_empty_answer(
+                        list((state.get("question_frame") or {}).get("requests") or []),
+                        agency=str(task.get("subject_key") or ""),
+                    )
+                    break
+            if field_answer:
+                patch.update(
+                    outcome=Outcome.ANSWERED.value,
+                    branch_signal=BranchSignal.OK.value,
+                    answer=field_answer,
+                    branch_reason="plan: không có thủ tục thuộc lĩnh vực đã lọc",
+                )
+                return patch
             identity = state.get("grounded_procedure") or state.get("resolution") or {}
             reason = "FACET_NOT_RECORDED"
             refusal = refusals.facet_not_recorded(
@@ -957,6 +1021,19 @@ async def node_thuc_thi(state: AgentState) -> dict[str, Any]:
                 code=str(identity.get("code") or ""),
                 name=str(identity.get("name") or ""),
             )
+            # Đã biết thủ tục nhưng section thực sự không có trong dữ liệu:
+            # vẫn là câu trả lời có thông tin, không phải "chưa trả lời được".
+            if str(identity.get("code") or "").strip() or str(
+                identity.get("name") or ""
+            ).strip():
+                patch.update(
+                    outcome=Outcome.ANSWERED.value,
+                    branch_signal=BranchSignal.OK.value,
+                    answer=refusal,
+                    thieu=list(dict.fromkeys(empty_facets)),
+                    branch_reason="plan: dữ liệu không có mục được hỏi",
+                )
+                return patch
         else:
             reason = "INSUFFICIENT_EVIDENCE"
             refusal = LOI_KE_HOACH[reason]

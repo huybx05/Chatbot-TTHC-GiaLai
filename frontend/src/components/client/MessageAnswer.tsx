@@ -293,9 +293,6 @@ export default function MessageAnswer({ message }: { message: AssistantMessage }
               </span>
             ) : null}
           </span>
-          {message.authorNote ? (
-            <span className="text-[12px] text-text-secondary">{message.authorNote}</span>
-          ) : null}
         </div>
       </div>
 

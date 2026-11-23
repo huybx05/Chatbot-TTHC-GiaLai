@@ -263,10 +263,10 @@ def test_empty_known_facet_mentions_procedure_and_facet(monkeypatch) -> None:
 
     patch = asyncio.run(graph.node_thuc_thi(state))
 
-    assert patch["outcome"] == "abstained"
-    assert "1.004873" in patch["refusal"]
-    assert "thời hạn giải quyết" in patch["refusal"]
-    assert "nêu mã hoặc tên" not in patch["refusal"]
+    assert patch["outcome"] == "answered"
+    assert "1.004873" in patch["answer"]
+    assert "thời hạn giải quyết" in patch["answer"]
+    assert "nêu mã hoặc tên" not in patch["answer"]
 
 
 def test_all_failed_abstains_with_tool_unavailable(monkeypatch) -> None:

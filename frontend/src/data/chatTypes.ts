@@ -47,7 +47,6 @@ export interface AssistantMessage {
   /** Tên hiển thị cạnh avatar. */
   author: string;
   /** Dòng phụ dưới tên, ví dụ căn cứ pháp lý. */
-  authorNote?: string;
   icon: string;
   blocks: AnswerBlock[];
   feedback?: "like" | "dislike" | null;

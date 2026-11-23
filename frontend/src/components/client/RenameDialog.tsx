@@ -51,9 +51,6 @@ export default function RenameDialog({
         className="flex w-full max-w-[420px] flex-col gap-5 rounded-xl border border-border-color bg-card-surface p-6 shadow-[0_16px_32px_-4px_rgba(46,46,46,0.18)]"
       >
         <div className="flex items-start gap-3.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary-soft">
-            <span className="material-symbols-outlined text-[22px] text-primary">edit</span>
-          </div>
           <div className="flex min-w-0 flex-col gap-1">
             <h2 id="rename-dialog-title" className="text-[17px] font-semibold text-text-primary">
               Đổi tên cuộc trò chuyện
@@ -92,9 +89,6 @@ export default function RenameDialog({
             disabled={saving}
             className="flex h-10 items-center justify-center gap-1.5 rounded-[8px] bg-primary px-[20px] py-[10px] text-[14px] font-medium text-white shadow-sm transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <span className={`material-symbols-outlined text-[17px] ${saving ? "animate-spin" : ""}`}>
-              {saving ? "progress_activity" : "check"}
-            </span>
             <span>{saving ? "Đang lưu..." : "Lưu"}</span>
           </button>
         </div>

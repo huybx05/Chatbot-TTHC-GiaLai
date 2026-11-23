@@ -122,11 +122,19 @@ def test_result_delivery_uses_section_lookup() -> None:
     assert plan.tasks[0].procedure_codes == ("1.001699",)
 
 
-def test_graph_facet_with_code() -> None:
+def test_implementing_agency_with_code_uses_postgres() -> None:
     plan = plan_retrieval(
         _frame([_request(Facet.IMPLEMENTING_AGENCY)]), [_resolved()]
     )
-    assert plan.tasks[0].tool == planner.TOOL_GRAPH
+    assert plan.tasks[0].tool == planner.TOOL_FACT
+    assert plan.tasks[0].procedure_codes == ("1.001699",)
+
+
+def test_issuing_agency_with_code_uses_fact_lookup() -> None:
+    plan = plan_retrieval(
+        _frame([_request(Facet.ISSUING_AGENCY)]), [_resolved()]
+    )
+    assert plan.tasks[0].tool == planner.TOOL_FACT
     assert plan.tasks[0].procedure_codes == ("1.001699",)
 
 
@@ -241,7 +249,7 @@ def test_three_intents_become_three_tasks_in_order() -> None:
     assert [task.tool for task in plan.tasks] == [
         planner.TOOL_SECTION,
         planner.TOOL_SECTION,
-        planner.TOOL_GRAPH,
+        planner.TOOL_FACT,
     ]
 
 
@@ -282,16 +290,16 @@ MATRIX_CASES = [
     ("fee", "get", "none", "hybrid", "", (), ""),
     ("general_info", "get", "resolved", "fact_lookup", "", (), ""),
     ("general_info", "list", "none", "", "", (), "UNSUPPORTED_OPERATION"),
-    ("issuing_agency", "get", "resolved", "graph", "AGENCY", ("BAN_HANH_BOI",), ""),
-    ("implementing_agency", "get", "resolved", "graph", "AGENCY", ("CO_THAM_QUYEN",), ""),
-    ("coordinating_agency", "get", "resolved", "graph", "AGENCY", ("PHOI_HOP",), ""),
-    ("authorized_agency", "get", "resolved", "graph", "AGENCY", ("DUOC_UY_QUYEN",), ""),
-    ("administrative_level", "get", "resolved", "graph", "CLASSIFY", ("CAP_THUC_HIEN",), ""),
-    ("field", "get", "resolved", "graph", "CLASSIFY", ("LINH_VUC",), ""),
-    ("domain_group", "get", "resolved", "graph", "CLASSIFY", ("DOMAIN_GROUP",), ""),
-    ("status", "get", "resolved", "graph", "CLASSIFY", ("TRANG_THAI",), ""),
-    ("target_audience", "get", "resolved", "graph", "AUDIENCE", (), ""),
-    ("legal_basis", "get", "resolved", "graph", "LEGAL_BASIS_OF_PROCEDURE", (), ""),
+    ("issuing_agency", "get", "resolved", "fact_lookup", "", (), ""),
+    ("implementing_agency", "get", "resolved", "fact_lookup", "", (), ""),
+    ("coordinating_agency", "get", "resolved", "fact_lookup", "", (), ""),
+    ("authorized_agency", "get", "resolved", "fact_lookup", "", (), ""),
+    ("administrative_level", "get", "resolved", "fact_lookup", "", (), ""),
+    ("field", "get", "resolved", "hybrid", "", (), ""),
+    ("domain_group", "get", "resolved", "hybrid", "", (), ""),
+    ("status", "get", "resolved", "hybrid", "", (), ""),
+    ("target_audience", "get", "resolved", "hybrid", "", (), ""),
+    ("legal_basis", "get", "resolved", "hybrid", "", (), ""),
     ("issuing_agency", "list", "none", "graph", "PROCEDURES_BY_AGENCY", (), ""),
     ("administrative_level", "list", "none", "graph", "PROCEDURES_BY_LEVEL", (), ""),
     ("field", "list", "none", "graph", "PROCEDURES_BY_FIELD", (), ""),
@@ -391,11 +399,11 @@ def test_different_constraints_are_not_merged() -> None:
     assert len(plan.tasks) == 2
 
 
-def test_result_facet_chon_graph() -> None:
+def test_result_facet_uses_hybrid() -> None:
     plan = plan_retrieval(_frame([_request(Facet.RESULT)]), [_resolved()])
-    assert plan.tasks[0].tool == planner.TOOL_GRAPH
-    assert plan.tasks[0].intent == "RESULT"
-    assert plan.tasks[0].fallback_tool == planner.TOOL_HYBRID
+    assert plan.tasks[0].tool == planner.TOOL_HYBRID
+    assert plan.tasks[0].intent == ""
+    assert plan.tasks[0].fallback_tool == ""
 
 
 def test_list_by_agency_duoc_chon_graph() -> None:
@@ -471,3 +479,77 @@ def test_parent_interlinked_duoc_chon_graph_reverse_du_co_code() -> None:
     assert task.expected_types == ("THANH_PHAN_CUA",)
     assert task.procedure_codes == ("1.001699",)
     assert task.fallback_tool == planner.TOOL_HYBRID
+
+
+def test_count_after_agency_duoc_ghep_tu_hai_yeu_cau() -> None:
+    """Yêu cầu 1 hỏi cơ quan, yêu cầu 2 hỏi số thủ tục của cơ quan đó.
+
+    Planner phải tạo một task đếm sau khi đã có mã thủ tục, thay vì bỏ yêu cầu 2
+    thành ``UNSUPPORTED_OPERATION``.
+    """
+    frame = _frame(
+        [
+            _request(Facet.ISSUING_AGENCY, text="do cơ quan nào ban hành"),
+            _request(
+                Facet.GENERAL_INFO,
+                RequestOperation.COUNT,
+                subject_ref=None,
+                text="cơ quan đó ban hành bao nhiêu thủ tục",
+            ),
+        ]
+    )
+    plan = plan_retrieval(frame, [_resolved()])
+    assert [task.tool for task in plan.tasks] == [planner.TOOL_FACT, planner.TOOL_GRAPH]
+    assert plan.tasks[1].intent == "COUNT_AFTER_AGENCY"
+    assert plan.tasks[1].procedure_codes == ("1.001699",)
+    assert not plan.unsupported
+
+
+def test_count_list_graph_khong_fallback_sang_hybrid() -> None:
+    plan = plan_retrieval(
+        _frame([_request(Facet.ISSUING_AGENCY, RequestOperation.LIST, subject_ref=None)]),
+        [],
+    )
+    assert plan.tasks[0].tool == planner.TOOL_GRAPH
+    assert plan.tasks[0].fallback_tool == ""
+
+
+def test_procedure_query_chon_tim_thu_tuc_thay_vi_list_co_quan() -> None:
+    """Mô tả nghiệp vụ + cơ quan phải là procedure search, không list 47 thủ tục."""
+    frame = _frame(
+        [
+            QuestionRequest(
+                text="có thủ tục nào để tách đất không",
+                facet=Facet.GENERAL_INFO,
+                operation=RequestOperation.LIST,
+                subject_ref=None,
+                constraints=[{"type": "agency", "text": "UBND tỉnh Gia Lai"}],
+                procedure_query="tách một lô đất thành hai lô",
+            )
+        ],
+        mentions=[(SubjectType.AGENCY, "UBND tỉnh Gia Lai")],
+    )
+    plan = plan_retrieval(frame, [_resolved(0, "UBND tỉnh Gia Lai", "agency")])
+    assert plan.tasks[0].tool == planner.TOOL_PROCEDURE_SEARCH
+    assert plan.tasks[0].intent == "FIND_PROCEDURE"
+    assert plan.tasks[0].procedure_query == "tách một lô đất thành hai lô"
+    assert plan.tasks[0].subject_key == "UBND tỉnh Gia Lai"
+
+
+def test_agency_va_field_dung_field_list() -> None:
+    frame = _frame(
+        [
+            QuestionRequest(
+                text="có thủ tục nào thuộc lĩnh vực hỗ trợ doanh nghiệp nhỏ và vừa",
+                facet=Facet.GENERAL_INFO,
+                operation=RequestOperation.LIST,
+                subject_ref=0,
+                constraints=[{"type": "field", "text": "Hỗ trợ doanh nghiệp nhỏ và vừa"}],
+            )
+        ],
+        mentions=[(SubjectType.AGENCY, "Bộ Công Thương")],
+    )
+    plan = plan_retrieval(frame, [_resolved(0, "Bộ Công Thương", "agency")])
+    assert plan.tasks[0].tool == planner.TOOL_FIELD_LIST
+    assert plan.tasks[0].intent == "PROCEDURES_BY_FIELD"
+    assert plan.tasks[0].subject_key == "Bộ Công Thương"

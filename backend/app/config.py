@@ -197,7 +197,7 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     synthesizer_model_name: str = ""
     synthesizer_temperature: float = 0.3
-    synthesizer_max_tokens: int = 4096
+    synthesizer_max_tokens: int = 8192
 
     # ── 4. FAQ LLM OFFLINE ────────────────────────────────────────────────
     # Chỉ dùng cho script tạo FAQ hàng loạt; không tham gia RAG runtime.

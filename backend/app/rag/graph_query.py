@@ -73,8 +73,8 @@ from backend.app.text_norm import (
 logger = logging.getLogger(__name__)
 
 #: Số dòng tối đa trả về khi không ai chỉ định. Chặn truy vấn kéo cả đồ thị về.
-DEFAULT_LIMIT = 20
-MAX_LIMIT = 50
+DEFAULT_LIMIT = 100_000
+MAX_LIMIT = 100_000
 
 #: Tên thân thiện cho ``DomainGroup`` — giá trị trong DB là slug
 #: ``'10. TAI_NGUYEN_MOI_TRUONG'``, không hiển thị được cho người dân. Slug không có
@@ -393,6 +393,53 @@ class EntityMatch:
     label: str  #: nhãn hiển thị cho người dùng.
 
 
+#: Từ chung trong tên cơ quan, không đủ để định danh một cơ quan cụ thể.
+#: Dùng cho khớp alias ("UBND tỉnh Gia Lai" ↔ "Ủy ban tỉnh Gia Lai").
+_AGENCY_GENERIC_TOKENS: frozenset[str] = frozenset(
+    {
+        "uy",
+        "ban",
+        "nhan",
+        "dan",
+        "tinh",
+        "thanh",
+        "pho",
+        "ubnd",
+        "bo",
+        "so",
+        "co",
+        "quan",
+        "va",
+        "cua",
+    }
+)
+
+
+def _agency_core_tokens(name: str) -> set[str]:
+    return {
+        token
+        for token in _tokens(name)
+        if token not in _AGENCY_GENERIC_TOKENS
+    }
+
+
+def _khop_co_quan(tu_cau: tuple[str, ...], ten: str) -> bool:
+    """Khớp cơ quan theo **phần lõi** của tên, không theo toàn chuỗi.
+
+    ``"UBND tỉnh Gia Lai"`` và ``"Ủy ban tỉnh Gia Lai"`` có chung lõi
+    ``{"gia", "lai"}``. Tên quá ngắn như ``"Bộ"`` không có lõi nên không khớp,
+    tránh trường hợp "Bộ" đè lên "Đường bộ".
+    """
+    tokens = _tokens(ten)
+    # Phân biệt Bộ với Sở: hai tên có thể cùng lõi "công thương", nhưng
+    # "Bộ Công Thương" không được khớp với câu chỉ nói "Sở Công Thương"
+    # và ngược lại. Đây là khác biệt cấp cơ quan, không phải từ khoá thủ tục.
+    if tokens and tokens[0] in {"bo", "so"} and tokens[0] not in tu_cau:
+        return False
+    core = _agency_core_tokens(ten)
+    return len(core) >= 2 and core <= set(tu_cau)
+
+
 def _match_entities(
     question: str, tu_dien: Vocabulary
 ) -> tuple[EntityMatch | None, list[EntityMatch]]:
@@ -410,7 +457,7 @@ def _match_entities(
     ung_vien: list[EntityMatch] = []
 
     for ten in tu_dien.co_quan:
-        if _khop_cum(tu_cau, ten):
+        if _khop_cum(tu_cau, ten) or _khop_co_quan(tu_cau, ten):
             ung_vien.append(EntityMatch("co_quan", ten, ten))
     for ten in tu_dien.linh_vuc:
         if _khop_cum(tu_cau, ten):
@@ -425,8 +472,24 @@ def _match_entities(
     if not ung_vien:
         return None, []
 
-    # Ưu tiên cơ quan (thực thể hẹp, ít nhập nhằng), rồi tới chuỗi dài nhất.
-    ung_vien.sort(key=lambda m: (m.kind != "co_quan", -len(strip_accents(m.label))))
+    # Ưu tiên cụm khớp **dài nhất** trước; chỉ khi cùng độ dài mới ưu tiên cơ quan.
+    # Trước đây cơ quan luôn thắng nên "Bộ" (một cơ quan) đè lên "Đường bộ" (lĩnh vực),
+    # khiến câu hỏi theo lĩnh vực bị định tuyến sai.
+    ung_vien.sort(
+        key=lambda m: (-len(strip_accents(m.label)), m.kind != "co_quan")
+    )
+    # Cùng một cơ quan có thể xuất hiện với nhiều biến thể hoa/thường
+    # ("Bộ Công Thương" / "Bộ Công thương"). Giữ biến thể đầu tiên để không
+    # biến một câu rõ ràng thành câu hỏi lại; Graph dùng đúng tên canonical.
+    da_co: set[tuple[str, str]] = set()
+    duy_nhat: list[EntityMatch] = []
+    for item in ung_vien:
+        key = (item.kind, strip_accents(item.label).casefold())
+        if key in da_co:
+            continue
+        da_co.add(key)
+        duy_nhat.append(item)
+    ung_vien = duy_nhat
     tot_nhat = ung_vien[0]
     cung_hang = [
         m
@@ -683,6 +746,16 @@ INTENTS: tuple[IntentSpec, ...] = (
         template="COUNT_BY_AGENCY",
         each_of=(("bao nhieu", "so luong", "dem"), ("co quan", "ban hanh")),
         needs=("agency",),
+        empty="Cơ quan này chưa ghi nhận thủ tục nào.",
+    ),
+    # Không có từ khoá: đây là intent **cấu trúc** cho câu hai bước
+    # "thủ tục X do cơ quan nào ban hành và cơ quan đó có bao nhiêu thủ tục".
+    # Planner chọn intent này sau khi yêu cầu đầu đã xác định được mã thủ tục.
+    IntentSpec(
+        intent="COUNT_AFTER_AGENCY",
+        title="Số thủ tục của cơ quan ban hành một thủ tục",
+        template="COUNT_AFTER_AGENCY",
+        needs=("code",),
         empty="Cơ quan này chưa ghi nhận thủ tục nào.",
     ),
     IntentSpec(
@@ -1137,10 +1210,38 @@ def phrase_position(question: str, phrase: str) -> int:
     return -1
 
 
+#: Dạng có dấu. Cần kiểm trước vì ``do`` (giới từ "do") và ``đó`` (đại từ) bị
+#: gộp làm một sau khi bỏ dấu; nếu chỉ kiểm dạng không dấu thì câu
+#: "các thủ tục do Bộ ... ban hành" bị hiểu nhầm là "thủ tục đó".
+DEMONSTRATIVES_ACCENTED: tuple[str, ...] = (
+    "thủ tục này",
+    "thủ tục đó",
+    "thủ tục trên",
+    "thủ tục vừa nêu",
+    "quy định này",
+    "văn bản này",
+    "hồ sơ này",
+    "trường hợp này",
+)
+
+
 def demonstrative_position(question: str) -> int:
-    """Vị trí đại từ chỉ định **sớm nhất** trong câu; ``-1`` nếu không có."""
-    vi_tri = [p for p in (phrase_position(question, x) for x in DEMONSTRATIVES) if p >= 0]
-    return min(vi_tri) if vi_tri else -1
+    """Vị trí đại từ chỉ định **sớm nhất** trong câu; ``-1`` nếu không có.
+
+    Ưu tiên dạng có dấu để phân biệt ``do`` với ``đó``. Với câu không dấu, bỏ
+    qua cụm nhập nhằng ``thu tuc do``; các cụm còn lại vẫn nhận được.
+    """
+    raw = question.casefold()
+    for phrase in DEMONSTRATIVES_ACCENTED:
+        if phrase in raw:
+            return raw.index(phrase)
+
+    for phrase in DEMONSTRATIVES:
+        if phrase == "thu tuc do":
+            continue
+        if (vi_tri := phrase_position(question, phrase)) >= 0:
+            return vi_tri
+    return -1
 
 
 def intent_thieu_dinh_danh(
@@ -1398,9 +1499,6 @@ COLUMNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "PROCEDURES_BY_COMPONENT": (
         ("ma_thu_tuc", "Mã thủ tục cha", False),
         ("ten", "Tên thủ tục cha", False),
-        ("ten_goi", "Tên thành phần trong quan hệ", False),
-        ("source_code", "Mã nguồn của quan hệ", False),
-        ("source_url", "Nguồn quan hệ", False),
         ("detail_url", "Đường dẫn chi tiết", False),
     ),
     "PROCEDURE_RELATIONS": (
@@ -1420,6 +1518,10 @@ COLUMNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
         ("detail_url", "Đường dẫn", False),
     ),
     "COUNT_BY_AGENCY": (
+        ("co_quan", "Cơ quan", False),
+        ("so_thu_tuc", "Số thủ tục", False),
+    ),
+    "COUNT_AFTER_AGENCY": (
         ("co_quan", "Cơ quan", False),
         ("so_thu_tuc", "Số thủ tục", False),
     ),
@@ -2115,7 +2217,10 @@ async def _answer(
     #
     # Chỉ tới đây mới nhúng: câu có mã hoặc neo vào thực thể đóng đã trả lời được mà
     # không cần vector, nên đường nhanh (~12 ms) không bị kéo xuống ~370 ms.
-    tro_mot_thu_tuc = any(_khop_cum(_tokens(question), x) for x in DEMONSTRATIVES)
+    # Dùng hàm nhận biết đại từ đã phân biệt ``do``/``đó``. Dùng trực tiếp
+    # DEMONSTRATIVES ở đây từng làm câu "các thủ tục do Bộ ... ban hành" bị
+    # hiểu là "thủ tục đó" và kéo sang nhánh định danh thủ tục.
+    tro_mot_thu_tuc = demonstrative_position(question) >= 0
     if not ma and (spec is None or tro_mot_thu_tuc):
         dinh_danh = await resolver.resolve_procedure(question, codes=None, get_vector=get_vector)
         if dinh_danh.ambiguous and dinh_danh.alternatives:
@@ -2460,7 +2565,7 @@ async def answer(
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def render(evidence: GraphEvidence, *, toi_da: int = 20) -> str:
+def render(evidence: GraphEvidence, *, toi_da: int = 100_000) -> str:
     """Ghép câu trả lời từ evidence. Dùng chung cho **mọi** template.
 
     Không có nhánh riêng cho từng intent — chỉ đọc ``title``/``subject``/``rows`` và

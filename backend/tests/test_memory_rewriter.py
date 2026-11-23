@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from backend.app.config import settings
-from backend.app.memory.rewriter import rewrite_question_with_memory
+from backend.app.memory.rewriter import _compact_memory, rewrite_question_with_memory
 from backend.app.memory.types import (
     MemoryTurn,
     ProcedureAnchor,
@@ -619,3 +619,9 @@ def test_feature_flag_tat_thi_khong_goi_model(monkeypatch: pytest.MonkeyPatch) -
 
     assert result.used is False
     assert called is False
+
+
+def test_compact_memory_giu_cau_tra_loi_gan_nhat() -> None:
+    """Câu rút gọn như "liệt kê" cần biết câu trả lời trước, không chỉ active_procedure."""
+    data = _compact_memory(_memory())
+    assert data["last_answer"] == "Hồ sơ gồm đơn."

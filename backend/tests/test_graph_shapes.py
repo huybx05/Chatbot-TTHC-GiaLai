@@ -219,3 +219,84 @@ def test_cau_ve_mot_thu_tuc_co_ma_van_di_quan_he() -> None:
     )
     assert spec is not None
     assert spec.intent == "AGENCY"
+
+def test_count_after_agency_uses_agency_then_counts_all_procedures() -> None:
+    """Câu "thủ tục X do cơ quan nào và cơ quan đó có bao nhiêu thủ tục" cần hai bước.
+
+    Bước một neo đúng mã thủ tục để lấy cơ quan; bước hai quay lại đếm toàn bộ thủ tục
+    của chính cơ quan đó. Không được đếm lại đúng một thủ tục ban đầu.
+    """
+    shape = graph_shapes.SHAPES["COUNT_AFTER_AGENCY"]
+    cau = build_shape(shape)
+    assert "key: $code" in cau
+    assert "BAN_HANH_BOI" in cau
+    assert "<-[e2:BAN_HANH_BOI]-" in cau
+    assert "count(DISTINCT y)" in cau
+
+
+def test_parent_result_chi_tra_dinh_danh_thu_tuc_cha() -> None:
+    """Kết quả cha–con không được trả mã nguồn của quan hệ như thể là mã thủ tục con."""
+    khoa = {k for k, _ in graph_shapes.SHAPES["PROCEDURES_BY_COMPONENT"].returns}
+    assert khoa == {"ma_thu_tuc", "ten", "detail_url"}
+
+
+def test_khop_thuc_the_chon_cum_dai_nhat_khong_chon_co_quan_ngan() -> None:
+    """``Bộ`` không được thắng ``Đường bộ`` chỉ vì nó là cơ quan.
+
+    Đây là lỗi làm câu "Lĩnh vực Đường bộ có bao nhiêu thủ tục?" bị hiểu thành
+    câu hỏi về một cơ quan tên ``Bộ``.
+    """
+    tu_dien = graph_query.Vocabulary(
+        run_id="test",
+        co_quan=("Bộ",),
+        linh_vuc=("Đường bộ",),
+    )
+    duy_nhat, mo_ho = graph_query._match_entities(
+        "Lĩnh vực Đường bộ có bao nhiêu thủ tục?", tu_dien
+    )
+    assert mo_ho == []
+    assert duy_nhat is not None
+    assert duy_nhat.kind == "linh_vuc"
+    assert duy_nhat.value == "Đường bộ"
+
+
+def test_demonstrative_khong_nham_do_voi_do() -> None:
+    """``do`` trong "thủ tục do Bộ ..." không phải đại từ ``đó``."""
+    assert graph_query.demonstrative_position(
+        "Thống kê các thủ tục do Bộ Nông nghiệp và Môi trường ban hành."
+    ) == -1
+    assert graph_query.demonstrative_position("Thủ tục đó cần hồ sơ gì?") >= 0
+
+
+def test_alias_co_quan_ubnd_khop_uy_ban_tinh() -> None:
+    """UBND/Ủy ban tỉnh phải khớp cùng một cơ quan, không cần khai báo từng câu."""
+    tu_dien = graph_query.Vocabulary(
+        run_id="test",
+        co_quan=("UBND tỉnh Gia Lai",),
+    )
+    duy_nhat, mo_ho = graph_query._match_entities(
+        "Cho tôi hỏi ủy ban tỉnh Gia Lai có bao nhiêu thủ tục?", tu_dien
+    )
+    assert mo_ho == []
+    assert duy_nhat is not None
+    assert duy_nhat.kind == "co_quan"
+    assert duy_nhat.value == "UBND tỉnh Gia Lai"
+
+
+def test_bo_va_so_cong_thuong_khong_lan_nhau() -> None:
+    """Bộ Công Thương và Sở Công Thương cùng lõi tên nhưng khác cấp cơ quan."""
+    tu_dien = graph_query.Vocabulary(
+        run_id="test",
+        co_quan=("Bộ Công Thương", "Bộ Công thương", "Sở Công Thương tỉnh"),
+    )
+    bo, bo_amb = graph_query._match_entities(
+        "Bộ công thương có bao nhiêu thủ tục?", tu_dien
+    )
+    assert bo is not None and bo.value == "Bộ Công Thương"
+    assert bo_amb == []
+
+    so, so_amb = graph_query._match_entities(
+        "Sở công thương có bao nhiêu thủ tục?", tu_dien
+    )
+    assert so is not None and so.value == "Sở Công Thương tỉnh"
+    assert so_amb == []

@@ -23,29 +23,37 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from backend.app.rag import (
+    agency_lookup,
     contracts,
     embeddings,
     fact_lookup,
+    field_lookup,
     graph_query,
     hybrid,
+    procedure_search,
     resolve,
     sections,
 )
 from backend.app.rag.evidence import (
     deduplicate_evidence,
+    from_agencies,
     from_chunks,
     from_fact,
+    from_field_procedures,
     from_graph,
     from_sections,
 )
 from backend.app.workflow.case_resolver import filter_items, select_case
 from backend.app.workflow.planner import (
+    HYBRID_METADATA_FACETS,
     REASON_AMBIGUOUS_SUBJECT,
     REASON_CONTEXT_REQUIRED,
     REASON_MISSING_SUBJECT,
     TOOL_FACT,
+    TOOL_FIELD_LIST,
     TOOL_GRAPH,
     TOOL_HYBRID,
+    TOOL_PROCEDURE_SEARCH,
     TOOL_SECTION,
     Plan,
     Task,
@@ -230,6 +238,14 @@ async def _run_section(
 
 
 async def _run_fact(task: Task) -> ToolResult:
+    role = agency_lookup.ROLE_BY_FACET.get(task.facet)
+    if role:
+        agencies, error = await agency_lookup.get_agencies_checked(
+            list(task.procedure_codes), role
+        )
+        if error:
+            return ToolResult([], status=STATUS_FAILED, error=error)
+        return ToolResult(from_agencies(agencies))
     facts, error = await fact_lookup.get_facts_checked(list(task.procedure_codes))
     if error:
         return ToolResult([], status=STATUS_FAILED, error=error)
@@ -309,13 +325,86 @@ async def _run_hybrid(
     if keyword_question:
         kwargs["keyword_question"] = keyword_question
     outcome = await hybrid.hybrid(question, **kwargs)
-    items = filter_by_facet(from_chunks(outcome.candidates), task.facet)
+    chunks = from_chunks(outcome.candidates)
+    # Metadata fields (cơ quan, lĩnh vực, cấp...) không có section_type riêng;
+    # lọc cứng theo facet sẽ trả rỗng dù chunk có dữ liệu. Với nhóm này, giữ
+    # toàn bộ candidate đã neo theo mã thủ tục, để tầng trả lời trích đúng trường.
+    if task.facet in HYBRID_METADATA_FACETS:
+        # Các trường này nằm trong GENERAL_INFO/METADATA của procedure_sections.
+        # Giữ đúng các chunk đó thay vì toàn bộ top-k (legal basis, steps...).
+        items = [
+            item
+            for item in chunks
+            if str(item.get("section_type") or "") in {"GENERAL_INFO", "METADATA"}
+        ]
+    else:
+        items = filter_by_facet(chunks, task.facet)
     errors = list(getattr(outcome, "errors", None) or [])
     if not items and errors:
         return ToolResult([], status=STATUS_FAILED, error="; ".join(errors))
     if task.procedure_codes:
         # Có mã đã xác thực: đoạn văn được neo vào thủ tục thật → bằng chứng đã kiểm.
         items = contracts.mark_verified(items, "hybrid_with_verified_code")
+    return ToolResult(items)
+
+
+async def _run_field_list(task: Task) -> ToolResult:
+    field = next(
+        (
+            str(item.get("text") or "").strip()
+            for item in task.constraints
+            if str(item.get("type") or "") == "field"
+        ),
+        "",
+    )
+    if not field:
+        return ToolResult([], status=STATUS_UNSUPPORTED, error="thiếu lĩnh vực")
+    agency = task.subject_key if task.subject_kind == "agency" else ""
+    rows, error = await field_lookup.list_by_agency_field(agency, field)
+    if error:
+        return ToolResult([], status=STATUS_FAILED, error=error)
+    return ToolResult(from_field_procedures(rows))
+
+
+async def _run_procedure_search(
+    task: Task,
+    question: str,
+    vector_source: _VectorSource,
+) -> ToolResult:
+    vector = await vector_source.get()
+    candidates, error = await procedure_search.search_procedures(
+        task.procedure_query or question,
+        vector=vector,
+        agency=task.subject_key if task.subject_kind == "agency" else "",
+    )
+    if error:
+        return ToolResult([], status=STATUS_FAILED, error=error)
+    # Nếu câu vừa tìm thủ tục vừa hỏi nội dung (hồ sơ, trình tự, nơi làm...),
+    # lấy section của thủ tục top-1 thay vì chỉ trả đoạn chunk tìm được.
+    content_facets = {
+        "required_documents",
+        "steps",
+        "submission_method",
+        "receiving_agency",
+        "processing_time",
+        "fee",
+        "result",
+        "result_delivery",
+        "requirements",
+        "legal_basis",
+    }
+    if candidates and task.facet in content_facets:
+        top_code = candidates[0].procedure_code
+        rows, section_error = await sections.theo_khia_canh_checked(
+            [top_code], [task.facet]
+        )
+        if section_error:
+            return ToolResult([], status=STATUS_FAILED, error=section_error)
+        if rows:
+            return ToolResult(from_sections(rows))
+    items = from_chunks(candidates)
+    if items:
+        items = contracts.mark_verified(items, "hybrid_procedure_search")
     return ToolResult(items)
 
 
@@ -335,6 +424,10 @@ async def _run_once(
         return await _run_fact(task)
     if task.tool == TOOL_GRAPH:
         return await _run_graph(task, question, vector_source)
+    if task.tool == TOOL_FIELD_LIST:
+        return await _run_field_list(task)
+    if task.tool == TOOL_PROCEDURE_SEARCH:
+        return await _run_procedure_search(task, question, vector_source)
     if task.tool == TOOL_HYBRID:
         if keyword_question:
             return await _run_hybrid(

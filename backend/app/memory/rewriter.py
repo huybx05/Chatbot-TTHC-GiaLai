@@ -145,6 +145,10 @@ QUY TẮC:
 2. Nếu câu hỏi dựa vào lượt trước, is_followup=true và viết lại thành câu đầy đủ.
 3. Nếu MEMORY không đủ để xác định chủ thể, giữ nguyên, is_followup=false,
    confidence thấp.
+3b. Nếu câu hiện tại là câu rút gọn/lệnh tiếp nối (ví dụ "liệt kê", "là thủ
+   tục nào", "còn những thủ tục nào") và ``last_answer`` cho thấy câu trước
+   đang đếm/liệt kê theo cơ quan/cấp/lĩnh vực/nhóm, phải giữ nguyên thực thể
+   và ý định danh sách của câu trước; không thay bằng active_procedure cũ.
 4. BẮT BUỘC giữ nguyên mã thủ tục, tên thủ tục, số, ngày tháng, từ viết hoa,
    cụm trong ngoặc kép và từ chuyên môn của người dùng.
    Không thay các từ khóa này bằng từ đồng nghĩa; không lược bỏ chúng.
@@ -398,6 +402,17 @@ def _compact_memory(memory: SessionMemory) -> dict[str, Any]:
             }
             for topic in memory.topics
         ],
+        # Câu trả lời gần nhất là dữ liệu assistant đã qua kiểm soát, không phải
+        # nội dung user thô. Nó đủ để nhận ra "câu trước đang đếm/liệt kê theo
+        # cơ quan" khi user nói tiếp "liệt kê" hoặc "là thủ tục nào".
+        "last_answer": next(
+            (
+                " ".join(str(turn.content or "").split())[:600]
+                for turn in reversed(memory.recent_turns)
+                if turn.role == "assistant"
+            ),
+            "",
+        ),
         # FAQ toàn cục không có procedure anchor. Chỉ gửi câu trả lời assistant
         # không gắn thủ tục để rewriter biết ngữ cảnh "trung tâm", "địa chỉ",
         # "giờ làm việc"; không gửi nội dung user thô.

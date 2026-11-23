@@ -49,6 +49,8 @@ TOOL_SECTION = "section_lookup"
 TOOL_GRAPH = "graph"
 TOOL_HYBRID = "hybrid"
 TOOL_FACT = "fact_lookup"
+TOOL_PROCEDURE_SEARCH = "procedure_search"
+TOOL_FIELD_LIST = "field_list"
 
 SECTION_FACETS = frozenset(
     {
@@ -69,13 +71,77 @@ AGGREGATE_OPERATIONS = frozenset({RequestOperation.LIST.value, RequestOperation.
 UNSUPPORTED_OPERATIONS = frozenset({RequestOperation.RANK.value})
 UNSUPPORTED_FACETS = frozenset({Facet.UNKNOWN.value})
 
+#: Facet của yêu cầu đầu có thể mở đường cho yêu cầu sau hỏi số lượng của chính
+#: cơ quan vừa xác định ("thủ tục X do cơ quan nào ban hành và cơ quan đó có bao
+#: nhiêu thủ tục"). Đây là quan hệ giữa hai facet, không phải danh sách từ khoá.
+AGENCY_FACETS = frozenset(
+    {
+        Facet.ISSUING_AGENCY.value,
+        Facet.IMPLEMENTING_AGENCY.value,
+        Facet.COORDINATING_AGENCY.value,
+        Facet.AUTHORIZED_AGENCY.value,
+    }
+)
+
 #: Facets whose subject is the child and whose useful traversal is child → parent.
 #: A procedure code is still present (the child code), but the forward template would
 #: answer the wrong question, so the planner must choose the reverse capability.
 REVERSE_ONLY_FACETS = frozenset({Facet.PARENT_INTERLINKED.value})
 
+#: Các facet đơn giản đã có trong chunk/section của thủ tục. Khi đã biết mã
+#: thủ tục, Hybrid trả lời được và không cần duyệt đồ thị. Graph chỉ giữ các
+#: facet quan hệ/tổng hợp thật sự cần duyệt cạnh hoặc đếm.
+FACT_FIRST_FACETS = frozenset(
+    {
+        Facet.ISSUING_AGENCY.value,
+        Facet.IMPLEMENTING_AGENCY.value,
+        Facet.COORDINATING_AGENCY.value,
+        Facet.AUTHORIZED_AGENCY.value,
+        Facet.ADMINISTRATIVE_LEVEL.value,
+    }
+)
+
+HYBRID_FIRST_FACETS = frozenset(
+    {
+        Facet.FIELD.value,
+        Facet.DOMAIN_GROUP.value,
+        Facet.STATUS.value,
+        Facet.TARGET_AUDIENCE.value,
+        Facet.RESULT.value,
+        Facet.LEGAL_BASIS.value,
+    }
+)
+
+#: Facet chỉ Graph xử lý: cấu trúc thành phần/cha-con/quan hệ.
+GRAPH_ONLY_FACETS = frozenset(
+    {
+        Facet.COMPONENTS.value,
+        Facet.PROCEDURE_RELATIONS.value,
+        Facet.RELATED_PROCEDURES.value,
+        Facet.PARENT_INTERLINKED.value,
+    }
+)
+
+#: Các facet metadata không có ``section_type`` riêng trong bảng chunk. Khi dùng
+#: Hybrid, không lọc theo section_type vì dữ liệu nằm trong GENERAL_INFO/METADATA;
+#: vẫn neo theo mã thủ tục đã xác thực.
+HYBRID_METADATA_FACETS = frozenset(
+    {
+        Facet.ISSUING_AGENCY.value,
+        Facet.IMPLEMENTING_AGENCY.value,
+        Facet.COORDINATING_AGENCY.value,
+        Facet.AUTHORIZED_AGENCY.value,
+        Facet.ADMINISTRATIVE_LEVEL.value,
+        Facet.FIELD.value,
+        Facet.DOMAIN_GROUP.value,
+        Facet.STATUS.value,
+        Facet.TARGET_AUDIENCE.value,
+    }
+)
+
 #: Constraints the reverse Graph templates can filter on (``Shape.filter_param``).
 REVERSE_CONSTRAINTS = frozenset({"agency", "field", "administrative_level", "domain_group"})
+PROCEDURE_SEARCH_CONSTRAINTS = frozenset({"agency"})
 
 REASON_UNSUPPORTED_OPERATION = "UNSUPPORTED_OPERATION"
 REASON_UNSUPPORTED_FACET = "UNSUPPORTED_FACET"
@@ -104,6 +170,8 @@ class Task:
     subject_key: str = ""
     subject_kind: str = ""
     constraints: tuple[dict[str, str], ...] = ()
+    #: Mô tả nghiệp vụ cần tìm thủ tục (không phải tên/mã đã biết).
+    procedure_query: str = ""
     #: Tool chạy một lần nếu tool chính trả rỗng. Rỗng = không fallback.
     fallback_tool: str = ""
     reason: str = ""
@@ -129,6 +197,8 @@ class Task:
             data["subject_kind"] = self.subject_kind
         if self.constraints:
             data["constraints"] = list(self.constraints)
+        if self.procedure_query:
+            data["procedure_query"] = self.procedure_query
         if self.reason:
             data["reason"] = self.reason
         if self.merged_from:
@@ -196,6 +266,10 @@ def _constraints_allowed(
     """Only reverse graph templates can filter, and only on known parameters."""
     if not constraints:
         return True
+    if tool == TOOL_PROCEDURE_SEARCH:
+        return all(item["type"] in PROCEDURE_SEARCH_CONSTRAINTS for item in constraints)
+    if tool == TOOL_FIELD_LIST:
+        return all(item["type"] == "field" for item in constraints)
     if tool != TOOL_GRAPH or not intent.startswith("PROCEDURES_BY_"):
         return False
     return all(item["type"] in REVERSE_CONSTRAINTS for item in constraints)
@@ -220,6 +294,23 @@ def _choose_tool(
 
     if facet in UNSUPPORTED_FACETS:
         return "", "", (), REASON_UNSUPPORTED_FACET
+
+    # Metadata có sẵn trong PostgreSQL: tra đúng cột, không cần Graph/Hybrid.
+    if (
+        codes
+        and facet in FACT_FIRST_FACETS
+        and operation not in AGGREGATE_OPERATIONS
+    ):
+        return TOOL_FACT, "", (), ""
+
+    # Câu hỏi một trường đơn giản của một thủ tục đã có mã: chunk/section có
+    # dữ liệu, nên ưu tiên Hybrid. Đếm/liệt kê ngược vẫn đi Graph bên dưới.
+    if (
+        codes
+        and facet in HYBRID_FIRST_FACETS
+        and operation not in AGGREGATE_OPERATIONS
+    ):
+        return TOOL_HYBRID, "", (), ""
 
     if facet in FORWARD_CAPABILITY or facet in REVERSE_CAPABILITY:
         if (
@@ -289,11 +380,18 @@ def plan_retrieval(
         text = " ".join(str(request.get("text") or "").split())
 
         codes, blocked, subject_key, subject_kind = _subject_for(request, by_index)
-        if blocked:
+        procedure_query = " ".join(
+            str(request.get("procedure_query") or "").split()
+        )
+        # Mô tả nghiệp vụ có thể có subject chưa resolve; vẫn phải search.
+        # Không để UNRESOLVED_SUBJECT chặn trước khi tìm.
+        if blocked and not procedure_query:
             plan.unsupported.append(
                 {"request_index": index, "reason": blocked, "text": text}
             )
             continue
+        if blocked and procedure_query:
+            blocked = ""
 
         # Câu liệt kê theo thực thể (cơ quan/cấp/lĩnh vực/nhóm) không có subject_ref
         # nhưng grounding đã xác định thực thể. Dùng thực thể đó để chọn template ngược.
@@ -336,9 +434,90 @@ def plan_retrieval(
                 continue
             codes, blocked = compare_codes, ""
 
-        tool, intent, expected_types, reason = _choose_tool(
-            lookup_facet, operation, codes, subject_key, subject_kind
+        # Câu hai bước: "thủ tục X do cơ quan nào ban hành và cơ quan đó ban
+        # hành bao nhiêu thủ tục?". Yêu cầu 2 không có subject_ref vì cơ quan
+        # chưa được xác định ở thời điểm lập kế hoạch. Nó kế thừa mã thủ tục của
+        # yêu cầu 1; template COUNT_AFTER_AGENCY tự đi tiếp từ mã → cơ quan → đếm.
+        composite_count = False
+        if (
+            operation == RequestOperation.COUNT.value
+            and not codes
+            and not subject_key
+            and index > 0
+        ):
+            previous = frame.get("requests") or []
+            prior_agency = any(
+                str(item.get("facet") or "") in AGENCY_FACETS
+                for item in previous[:index]
+            )
+            prior_codes = next(
+                (
+                    pc
+                    for prev in previous[:index]
+                    if (pc := _subject_for(prev, by_index)[0])
+                ),
+                (),
+            )
+            if prior_agency and prior_codes:
+                codes = prior_codes
+                lookup_facet = Facet.ISSUING_AGENCY.value
+                composite_count = True
+
+        field_constraint = next(
+            (
+                item
+                for item in _normalize_constraints(request)
+                if str(item.get("type") or "") == "field"
+            ),
+            None,
         )
+        if field_constraint and operation in {"list", "count"} and not codes:
+            for item in (
+                [by_index[int(request["subject_ref"])]]
+                if request.get("subject_ref") is not None
+                and int(request["subject_ref"]) in by_index
+                else groundings
+            ):
+                if item.status == "resolved" and item.type in {"agency", "field"}:
+                    subject_key = str(item.code or item.name)
+                    subject_kind = item.type
+                    break
+            tool, intent, expected_types, reason = (
+                TOOL_FIELD_LIST,
+                "PROCEDURES_BY_FIELD",
+                (),
+                "",
+            )
+        elif procedure_query and not codes:
+            # Tìm theo mô tả nghiệp vụ, không phải liệt kê toàn bộ thực thể.
+            # Giữ cơ quan/cấp đã grounding làm bộ lọc sau khi tìm.
+            for item in (
+                [by_index[int(request["subject_ref"])]]
+                if request.get("subject_ref") is not None
+                and int(request["subject_ref"]) in by_index
+                else groundings
+            ):
+                if item.status == "resolved" and item.type in ENTITY_TO_FACET:
+                    subject_key = str(item.code or item.name)
+                    subject_kind = item.type
+                    break
+            tool, intent, expected_types, reason = (
+                TOOL_PROCEDURE_SEARCH,
+                "FIND_PROCEDURE",
+                (),
+                "",
+            )
+        elif composite_count:
+            tool, intent, expected_types, reason = (
+                TOOL_GRAPH,
+                "COUNT_AFTER_AGENCY",
+                (),
+                "",
+            )
+        else:
+            tool, intent, expected_types, reason = _choose_tool(
+                lookup_facet, operation, codes, subject_key, subject_kind
+            )
         if reason:
             plan.unsupported.append(
                 {"request_index": index, "reason": reason, "text": text}
@@ -369,6 +548,7 @@ def plan_retrieval(
             subject_key,
             subject_kind,
             tuple((item["type"], item["text"]) for item in constraints),
+            procedure_query,
         )
         if key in seen:
             seen[key].merged_from.append(index)
@@ -376,9 +556,18 @@ def plan_retrieval(
 
         fallback_tool = ""
         if tool == TOOL_GRAPH:
-            fallback_tool = (
-                TOOL_SECTION if facet == Facet.LEGAL_BASIS.value else TOOL_HYBRID
-            )
+            # Câu đếm/liệt kê và các template ngược chỉ Graph trả lời đúng.
+            # Fallback sang Hybrid sẽ biến "316 thủ tục" thành vài đoạn văn,
+            # đúng lỗi mà Graph được giữ lại để tránh.
+            if intent.startswith("COUNT_") or (
+                operation in AGGREGATE_OPERATIONS
+                and facet in set(ENTITY_TO_FACET.values())
+            ):
+                fallback_tool = ""
+            else:
+                fallback_tool = (
+                    TOOL_SECTION if facet == Facet.LEGAL_BASIS.value else TOOL_HYBRID
+                )
         elif tool == TOOL_SECTION:
             fallback_tool = TOOL_HYBRID
 
@@ -394,6 +583,7 @@ def plan_retrieval(
             subject_key=subject_key,
             subject_kind=subject_kind,
             constraints=constraints,
+            procedure_query=procedure_query,
             fallback_tool=fallback_tool,
         )
         seen[key] = task
@@ -422,8 +612,10 @@ __all__ = [
     "REVERSE_ONLY_FACETS",
     "SECTION_FACETS",
     "TOOL_FACT",
+    "TOOL_FIELD_LIST",
     "TOOL_GRAPH",
     "TOOL_HYBRID",
+    "TOOL_PROCEDURE_SEARCH",
     "TOOL_SECTION",
     "Task",
     "UNSUPPORTED_FACETS",

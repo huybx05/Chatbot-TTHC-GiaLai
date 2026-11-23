@@ -21,7 +21,7 @@ from openai import AsyncOpenAI
 from backend.app.config import settings
 from backend.app.cost.service import record_usage
 from backend.app.memory.prompt_safety import neutralize_untrusted_text
-from backend.app.rag import grounding
+from backend.app.rag import field_lookup, grounding
 from backend.app.rag.evidence import Branch
 from backend.app.rag.grounding import SubjectGrounding
 from backend.app.rag.resolve import Resolution
@@ -90,6 +90,7 @@ Trả đúng một JSON object theo khuôn:
   "requests": [{
     "text": "ý hỏi nguyên văn", "facet": "general_info", "operation": "get",
     "subject_ref": 0,
+    "procedure_query": "mô tả nghiệp vụ người dân muốn làm; rỗng nếu không có",
     "scenario": "cụm mô tả tình huống, nguyên văn; rỗng nếu không có",
     "constraints": []
   }],
@@ -120,6 +121,9 @@ Quy tắc:
   kết quả" và scenario="bán tài sản gắn liền với đất thuê của Nhà nước trả tiền hàng năm".
 - scenario chỉ là mô tả tình huống, không phải điều kiện lọc: không đưa nó vào constraints.
 - subject_ref là chỉ số trong subject_mentions; dùng null nếu ý hỏi không có chủ thể rõ ràng.
+- procedure_query giữ **mô tả công việc** người dân muốn làm (ví dụ "tách một lô đất
+  thành hai lô", "mở quán ăn", "sang tên xe"), không biến nó thành field và không
+  tự gán mã thủ tục. Dùng rỗng nếu câu chỉ hỏi một thủ tục đã nêu tên/mã.
 - Chỉ trích cụm từ người dùng đã viết. Không biến tên thành mã và không chế mã mới.
 - Dữ kiện hệ thống kèm theo đã được đối chiếu dữ liệu thật; không được phủ nhận chúng.
 - Câu nói về hồ sơ/giấy tờ -> required_documents; mất bao lâu -> processing_time;
@@ -127,6 +131,15 @@ Quy tắc:
   phí/lệ phí -> fee; ai/cơ quan nào xử lý -> implementing_agency; căn cứ/văn bản nào ->
   legal_basis; số quyết định ban hành -> decision_number; nhận được gì -> result;
   nhận kết quả bằng cách nào -> result_delivery.
+- operation phải phản ánh **hành động người dùng muốn**, không chỉ nội dung:
+  hỏi một con số/số lượng -> count; yêu cầu danh sách, thống kê, liệt kê,
+  hoặc "những ... nào" -> list. Nếu câu vừa hỏi số lượng vừa yêu cầu danh
+  sách thì dùng list (kết quả sẽ có tổng và danh sách), không tạo hai request
+  count/list trùng nhau và không đặt out_of_scope chỉ vì có cả hai cách hỏi.
+- Với câu hỏi số lượng theo một thực thể (cơ quan, cấp, lĩnh vực, nhóm),
+  subject_mentions phải có thực thể đó và request dùng facet tương ứng
+  (issuing_agency / implementing_agency / administrative_level / field / domain_group),
+  không gạt về general_info.
 - Hỏi "cấp thực hiện", "cấp nào", "thực hiện ở cấp nào" -> administrative_level;
   không dùng implementing_agency cho câu hỏi về cấp.
 - Hỏi "cơ quan thực hiện", "đơn vị thực hiện", "ai xử lý" -> implementing_agency;
@@ -483,7 +496,7 @@ def parse_frame(content: str) -> QuestionFrame:
             item,
             {"text", "facet", "operation", "subject_ref", "constraints"},
             f"requests[{index}]",
-            optional={"scenario"},
+            optional={"scenario", "procedure_query"},
         )
         subject_ref = obj["subject_ref"]
         if subject_ref is not None and (
@@ -497,6 +510,19 @@ def parse_frame(content: str) -> QuestionFrame:
             raise QuestionParserError(f"requests[{index}].constraints khong hop le")
         constraints: list[RequestConstraint] = []
         for constraint_index, item_constraint in enumerate(raw_constraints):
+            # Alias tương thích: một số mô hình trả ``value`` thay vì ``text``.
+            # Chuẩn hoá trước khi kiểm schema để một alias không làm hỏng cả frame.
+            if (
+                isinstance(item_constraint, dict)
+                and "text" not in item_constraint
+                and "value" in item_constraint
+            ):
+                item_constraint = {
+                    key: value
+                    for key, value in item_constraint.items()
+                    if key in {"type", "value"}
+                }
+                item_constraint["text"] = item_constraint.pop("value")
             constraint = _object(
                 item_constraint,
                 {"type", "text"},
@@ -524,6 +550,11 @@ def parse_frame(content: str) -> QuestionFrame:
                 ),
                 subject_ref=subject_ref,
                 constraints=constraints,
+                procedure_query=_text(
+                    obj.get("procedure_query", ""),
+                    f"requests[{index}].procedure_query",
+                    allow_empty=True,
+                ),
                 scenario=_scenario_text(
                     obj.get("scenario", ""), f"requests[{index}].scenario"
                 ),
@@ -729,6 +760,21 @@ async def parse_question(
     frame = _apply_notes_facet(parse_frame(content), original_question or question)
     frame = _apply_facet_guards(frame, original_question or question)
     frame = _merge_duplicate_requests(frame)
+    field_text = await field_lookup.extract_field(original_question or question)
+    if field_text:
+        for request in frame["requests"]:
+            if (
+                str(request.get("operation") or "") in {"list", "count"}
+                and str(request.get("facet") or "") == "general_info"
+                and not any(
+                    item.get("type") == "field"
+                    for item in (request.get("constraints") or [])
+                )
+            ):
+                request["constraints"] = [
+                    *(request.get("constraints") or []),
+                    {"type": "field", "text": field_text},
+                ]
     usage = getattr(response, "usage", None)
     result = ParseResult(
         frame=frame,
@@ -747,6 +793,31 @@ async def parse_question(
     return result
 
 
+def _has_procedure_query(frame: dict[str, Any]) -> bool:
+    return any(
+        str(request.get("procedure_query") or "").strip()
+        for request in (frame.get("requests") or [])
+    )
+
+
+def _entity_aggregate_subject(
+    frame: dict[str, Any],
+    groundings: list[SubjectGrounding],
+) -> bool:
+    """Câu đếm/liệt kê theo thực thể đã grounding không phải câu mơ hồ thủ tục."""
+    aggregate = any(
+        str(request.get("operation") or "") in {"list", "count"}
+        for request in (frame.get("requests") or [])
+    )
+    if not aggregate:
+        return False
+    return any(
+        str(item.status) == "resolved"
+        and str(item.type) in {"agency", "field", "administrative_level", "domain_group"}
+        for item in groundings
+    )
+
+
 def to_router_decision(
     result: ParseResult,
     resolution: Resolution,
@@ -761,7 +832,7 @@ def to_router_decision(
     grounded = groundings or []
     grounded_by_index = {item.index: item for item in grounded}
     unresolved_refs = grounding.unresolved_subject_refs(frame, grounded)
-    if unresolved_refs:
+    if unresolved_refs and not _has_procedure_query(frame):
         request_index = unresolved_refs[0]
         request = frame["requests"][request_index]
         item = grounded_by_index.get(int(request["subject_ref"]))
@@ -865,17 +936,26 @@ def to_router_decision(
         "cached": result.cached,
     }
 
-    if resolution.needs_antecedent and procedure_resolved is None:
+    if (
+        resolution.needs_antecedent
+        and procedure_resolved is None
+        and not _has_procedure_query(frame)
+    ):
         return RouterDecision(
             signal=BranchSignal.CLARIFY.value,
             reason="câu cần tiền ngữ nhưng hệ thống chưa có conversation context",
             clarify=ClarifyInfo(question="Bạn muốn hỏi thủ tục nào?", options=[]),
             **common,
         )
-    if procedure_resolved is None and (
-        resolution.procedure.ambiguous
-        or resolution.entity_ambiguous
-        or len(resolution.documents) > 1
+    if (
+        procedure_resolved is None
+        and not _entity_aggregate_subject(frame, grounded)
+        and not _has_procedure_query(frame)
+        and (
+            resolution.procedure.ambiguous
+            or resolution.entity_ambiguous
+            or len(resolution.documents) > 1
+        )
     ):
         return RouterDecision(
             signal=BranchSignal.CLARIFY.value,
@@ -895,7 +975,11 @@ def to_router_decision(
         procedure_resolved is not None
         and frame["ambiguity"]["kind"] == AmbiguityKind.SUBJECT
     )
-    if frame["ambiguity"]["present"] and not subject_ambiguity_handled:
+    if (
+        frame["ambiguity"]["present"]
+        and not subject_ambiguity_handled
+        and not _has_procedure_query(frame)
+    ):
         return RouterDecision(
             signal=BranchSignal.CLARIFY.value,
             reason=frame["ambiguity"]["reason"] or "QuestionFrame xác định câu hỏi mơ hồ",

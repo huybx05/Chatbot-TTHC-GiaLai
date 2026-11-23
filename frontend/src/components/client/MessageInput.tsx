@@ -5,11 +5,18 @@ interface MessageInputProps {
   prefill: string;
   placeholder: string;
   onSend: (text: string) => void;
+  onStop?: () => void;
   disabled?: boolean;
 }
 
 /** Ô nhập câu hỏi, tự giãn chiều cao. Enter gửi, Shift+Enter xuống dòng. */
-export default function MessageInput({ prefill, placeholder, onSend, disabled = false }: MessageInputProps) {
+export default function MessageInput({
+  prefill,
+  placeholder,
+  onSend,
+  onStop,
+  disabled = false,
+}: MessageInputProps) {
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -61,12 +68,14 @@ export default function MessageInput({ prefill, placeholder, onSend, disabled = 
       />
       <button
         type="button"
-        aria-label="Gửi câu hỏi"
-        disabled={disabled}
-        onClick={submit}
+        aria-label={disabled && onStop ? "Dừng trả lời" : "Gửi câu hỏi"}
+        disabled={disabled && !onStop}
+        onClick={disabled && onStop ? onStop : submit}
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary text-white shadow-sm transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
       >
-        <span className="material-symbols-outlined text-[20px]">arrow_upward</span>
+        <span className="material-symbols-outlined text-[20px]">
+          {disabled && onStop ? "stop" : "arrow_upward"}
+        </span>
       </button>
     </div>
   );

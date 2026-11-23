@@ -138,7 +138,91 @@ def _items(kind: EvidenceKind, nhan: list[EvidenceItem]) -> list[EvidenceItem]:
     return nhan
 
 
-def _content_tu_cot(row: dict[str, str], columns: Sequence[tuple[str, str, bool]]) -> str:
+def from_field_procedures(rows: Sequence[Any]) -> list[EvidenceItem]:
+    """Danh sách thủ tục theo lĩnh vực/cơ quan từ PostgreSQL."""
+    ra: list[EvidenceItem] = []
+    for row in rows:
+        code = str(getattr(row, "procedure_code", "") or "")
+        name = str(getattr(row, "procedure_name", "") or "")
+        agency = str(getattr(row, "agency", "") or "")
+        url = str(getattr(row, "detail_url", "") or "")
+        content = f"Mã thủ tục: {code} · Tên thủ tục: {name}"
+        if agency:
+            content += f" · Cơ quan: {agency}"
+        if url:
+            content += f" · Xem chi tiết: {url}"
+        ra.append(
+            EvidenceItem(
+                procedure_code=code,
+                procedure_name=name,
+                document_code="",
+                detail_url=url,
+                section_type="FIELD",
+                title="Thủ tục theo lĩnh vực",
+                content=content,
+                score=0.0,
+                source=Branch.FACT_LOOKUP.value,
+                by_keyword=False,
+                by_vector=False,
+                provenance=Provenance.POSTGRES.value,
+                part_index=0,
+                part_title="",
+                result_kind=ResultKind.VERIFIED.value,
+                verified=True,
+                verification="postgres_field_filter",
+                metadata={"field": str(getattr(row, "field", "") or "")},
+                component_name="",
+                source_code="",
+                source_url="",
+            )
+        )
+    return _items(EvidenceKind.FACT, ra)
+
+
+def from_agencies(
+    agencies: Sequence[Any],
+) -> list[EvidenceItem]:
+    """Cơ quan thực hiện/phối hợp/ủy quyền → từng mục đầy đủ.
+
+    Mỗi cơ quan là một dòng riêng trong ``procedure_agencies``; không dùng tên
+    đã bị nối/cắt trong Graph.
+    """
+    ra: list[EvidenceItem] = []
+    for agency in agencies:
+        ra.append(
+            EvidenceItem(
+                procedure_code=str(getattr(agency, "procedure_code", "") or ""),
+                procedure_name=str(getattr(agency, "procedure_name", "") or ""),
+                document_code="",
+                detail_url=str(getattr(agency, "detail_url", "") or ""),
+                section_type="AGENCY",
+                title="Cơ quan thực hiện",
+                content=f"Cơ quan: {getattr(agency, 'agency_name', '')}",
+                score=0.0,
+                source=Branch.FACT_LOOKUP.value,
+                by_keyword=False,
+                by_vector=False,
+                provenance=Provenance.POSTGRES.value,
+                part_index=0,
+                part_title="",
+                result_kind=ResultKind.VERIFIED.value,
+                verified=True,
+                verification="postgres_procedure_agencies",
+                metadata={"agency_role": str(getattr(agency, "role", "") or "")},
+                component_name="",
+                source_code="",
+                source_url="",
+            )
+        )
+    return _items(EvidenceKind.FACT, ra)
+
+
+def _content_tu_cot(
+    row: dict[str, str],
+    columns: Sequence[tuple[str, str, bool]],
+    *,
+    include_detail_url: bool = False,
+) -> str:
     """Ghép nội dung một dòng theo **nhãn tiếng Việt** của cột.
 
     Không dùng tên khoá thô: bằng chứng là thứ mô hình sẽ đọc, để ``vai_tro`` trong đó là
@@ -150,6 +234,8 @@ def _content_tu_cot(row: dict[str, str], columns: Sequence[tuple[str, str, bool]
         for khoa, gia_tri in row.items()
         if gia_tri and khoa != "detail_url"
     ]
+    if include_detail_url and row.get("detail_url"):
+        phan.append(f"Xem chi tiết: {row['detail_url']}")
     return " · ".join(phan)
 
 
@@ -275,7 +361,11 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                         ),
                         section_type=part.intent,
                         title=part.title,
-                        content=_content_tu_cot(row, part.columns),
+                        content=_content_tu_cot(
+                            row,
+                            part.columns,
+                            include_detail_url=part.intent.startswith("PROCEDURES_BY_"),
+                        ),
                         score=0.0,
                         source=Branch.GRAPH.value,
                         by_keyword=False,
@@ -306,7 +396,11 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                 ),
                 section_type=evidence.template or evidence.intent,
                 title=evidence.title,
-                content=_content_tu_cot(row, evidence.columns),
+                content=_content_tu_cot(
+                    row,
+                    evidence.columns,
+                    include_detail_url=evidence.template.startswith("PROCEDURES_BY_"),
+                ),
                 score=0.0,
                 source=Branch.GRAPH.value,
                 by_keyword=False,
@@ -323,6 +417,8 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                 source_url=identity["source_url"],
             )
         )
+    if ra and evidence.total and evidence.template.startswith("PROCEDURES_BY_"):
+        ra[0]["content"] = f"Tổng số: {evidence.total}\n" + ra[0]["content"]
     return _items(EvidenceKind.GRAPH, ra)
 
 
