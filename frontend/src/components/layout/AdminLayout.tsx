@@ -45,6 +45,7 @@ export default function AdminLayout({ user, onUserUpdated, onLogout }: AdminLayo
     ["Neo4j", status?.services.neo4j.ready],
     ["Elasticsearch", status?.services.elasticsearch.ready],
     ["Qdrant", status?.services.qdrant.ready],
+    ["SeaweedFS", status?.services.seaweedfs?.ready],
   ] as const;
   const readyCount = services.filter(([, ready]) => ready).length;
   const allReady = readyCount === services.length;

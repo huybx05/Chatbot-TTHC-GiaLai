@@ -1,19 +1,23 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import PresenceHeartbeat from "./components/PresenceHeartbeat";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { logout, restoreSession, type AuthResponse } from "./api/auth";
 import AdminLayout from "./components/layout/AdminLayout.tsx";
 import ClientLayout from "./components/layout/ClientLayout.tsx";
 import AdminLoginPage from "./pages/admin/AdminLoginPage.tsx";
-import ConversationsPage from "./pages/admin/ConversationsPage.tsx";
-import CostsPage from "./pages/admin/CostsPage.tsx";
-import DataAndChunkPage from "./pages/admin/DataAndChunkPage.tsx";
-import FaqPage from "./pages/admin/FaqPage.tsx";
-import GraphPage from "./pages/admin/GraphPage.tsx";
-import OverviewPage from "./pages/admin/OverviewPage.tsx";
-import RagPlaygroundPage from "./pages/admin/RagPlaygroundPage.tsx";
-import UsersPage from "./pages/admin/UsersPage.tsx";
 import ChatPage from "./pages/client/ChatPage.tsx";
+
+// Các trang admin tải theo nhu cầu. GraphPage kéo theo thư viện đồ thị nặng,
+// nên không được nằm trong bundle mở trang Tổng quan.
+const ConversationsPage = lazy(() => import("./pages/admin/ConversationsPage"));
+const CostsPage = lazy(() => import("./pages/admin/CostsPage"));
+const DataAndChunkPage = lazy(() => import("./pages/admin/DataAndChunkPage"));
+const FaqPage = lazy(() => import("./pages/admin/FaqPage"));
+const GraphPage = lazy(() => import("./pages/admin/GraphPage"));
+const OverviewPage = lazy(() => import("./pages/admin/OverviewPage"));
+const RagPlaygroundPage = lazy(() => import("./pages/admin/RagPlaygroundPage"));
+const UsersPage = lazy(() => import("./pages/admin/UsersPage"));
 
 function AdminAuthLoading() {
   return (
@@ -21,6 +25,18 @@ function AdminAuthLoading() {
       Đang khôi phục phiên đăng nhập…
     </div>
   );
+}
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[40vh] items-center justify-center text-sm font-semibold text-text-secondary">
+      Đang tải trang…
+    </div>
+  );
+}
+
+function LazyPage({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<PageFallback />}>{children}</Suspense>;
 }
 
 /**
@@ -82,7 +98,9 @@ export default function App() {
   }
 
   return (
-    <Routes>
+    <>
+      <PresenceHeartbeat />
+      <Routes>
       <Route element={<ClientLayout />}>
         <Route path="/" element={<ChatPage />} />
       </Route>
@@ -103,14 +121,14 @@ export default function App() {
           )
         }
       >
-        <Route index element={<OverviewPage />} />
-        <Route path="data" element={<DataAndChunkPage />} />
-        <Route path="faq" element={<FaqPage />} />
-        <Route path="graph" element={<GraphPage />} />
-        <Route path="retrieval" element={<RagPlaygroundPage />} />
-        <Route path="conversations" element={<ConversationsPage />} />
-        <Route path="costs" element={<CostsPage />} />
-        <Route path="users" element={<UsersPage />} />
+        <Route index element={<LazyPage><OverviewPage /></LazyPage>} />
+        <Route path="data" element={<LazyPage><DataAndChunkPage /></LazyPage>} />
+        <Route path="faq" element={<LazyPage><FaqPage /></LazyPage>} />
+        <Route path="graph" element={<LazyPage><GraphPage /></LazyPage>} />
+        <Route path="retrieval" element={<LazyPage><RagPlaygroundPage /></LazyPage>} />
+        <Route path="conversations" element={<LazyPage><ConversationsPage /></LazyPage>} />
+        <Route path="costs" element={<LazyPage><CostsPage /></LazyPage>} />
+        <Route path="users" element={<LazyPage><UsersPage /></LazyPage>} />
 
         <Route path="data-quality" element={<Navigate to="/admin/data" replace />} />
         <Route path="pipeline" element={<Navigate to="/admin" replace />} />
@@ -121,7 +139,8 @@ export default function App() {
         <Route path="operations" element={<Navigate to="/admin" replace />} />
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
   );
 }

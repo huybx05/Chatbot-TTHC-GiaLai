@@ -7,19 +7,27 @@ So khớp theo tập token đã bỏ dấu để không phụ thuộc thứ tự
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import logging
 import math
 import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
+import redis
 from sqlalchemy import text
 
+from backend.app.config import settings
 from backend.app.db.postgres import engine
 from backend.app.rag import embeddings
 
+logger = logging.getLogger(__name__)
+
 _FIELDS: list[str] | None = None
 _VECTORS: list[list[float]] | None = None
+_CACHE_VERSION = "v1"
 #: Ngưỡng fallback ngữ nghĩa. Điểm thấp hơn thì không gán lĩnh vực để tránh
 #: biến câu hỏi chung thành một lĩnh vực cụ thể.
 SEMANTIC_MIN_SCORE = 0.70
@@ -98,17 +106,99 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return dot / (na * nb)
 
 
+def _cache_key(labels: list[str]) -> str:
+    digest = hashlib.sha256(
+        (settings.embedding_model_name + "\0" + "\0".join(labels)).encode("utf-8")
+    ).hexdigest()[:32]
+    return f"field_vectors:{_CACHE_VERSION}:{digest}"
+
+
+def _read_cached_vectors(labels: list[str]) -> list[list[float]] | None:
+    if not settings.redis_url:
+        return None
+    client = None
+    try:
+        client = redis.Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+            socket_timeout=1.0,
+        )
+        raw = client.get(_cache_key(labels))
+        if not raw:
+            return None
+        vectors = json.loads(raw)
+        if (
+            isinstance(vectors, list)
+            and len(vectors) == len(labels)
+            and all(isinstance(item, list) for item in vectors)
+        ):
+            return vectors
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Không đọc được cache field vectors: %s", type(exc).__name__)
+    finally:
+        if client is not None:
+            client.close()
+    return None
+
+
+def _write_cached_vectors(labels: list[str], vectors: list[list[float]]) -> None:
+    if not settings.redis_url:
+        return
+    client = None
+    try:
+        client = redis.Redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+            socket_timeout=1.0,
+        )
+        client.set(_cache_key(labels), json.dumps(vectors, separators=(",", ":")))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Không ghi được cache field vectors: %s", type(exc).__name__)
+    finally:
+        if client is not None:
+            client.close()
+
+
 async def _load_vectors() -> list[list[float]]:
     global _VECTORS
-    if _VECTORS is None:
-        vectors: list[list[float]] = []
-        for label in await asyncio.to_thread(_load_fields):
+    if _VECTORS is not None:
+        return _VECTORS
+
+    labels = await asyncio.to_thread(_load_fields)
+    cached = _read_cached_vectors(labels)
+    if cached is not None:
+        _VECTORS = cached
+        return _VECTORS
+
+    try:
+        vectors = await embeddings.embed_many(labels)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Batch embedding lĩnh vực lỗi, thử từng nhãn: %s", type(exc).__name__)
+        vectors = []
+        for label in labels:
             try:
                 vectors.append(await embeddings.embed(label))
             except Exception:  # noqa: BLE001
                 vectors.append([])
-        _VECTORS = vectors
+
+    if len(vectors) != len(labels):
+        logger.warning(
+            "Số vector lĩnh vực không khớp: %s/%s", len(vectors), len(labels)
+        )
+        vectors = (vectors + [[] for _ in labels])[: len(labels)]
+    _VECTORS = vectors
+    _write_cached_vectors(labels, vectors)
     return _VECTORS
+
+
+async def warmup() -> None:
+    """Warm-up cache vector lĩnh vực; không làm hỏng startup nếu API lỗi."""
+    try:
+        await _load_vectors()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Warm-up field vectors lỗi: %s", type(exc).__name__)
 
 
 async def _semantic_match(question: str) -> str:

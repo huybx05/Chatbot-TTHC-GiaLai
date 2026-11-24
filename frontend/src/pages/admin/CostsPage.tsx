@@ -10,12 +10,10 @@ function formatNumber(value: number) {
 
 function formatUsd(value: number) {
   const digits = value > 0 && value < 0.01 ? 6 : 4;
-  return new Intl.NumberFormat("vi-VN", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: digits,
+  return `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
     maximumFractionDigits: digits,
-  }).format(value);
+  })}`;
 }
 
 function statusMeta(status: AdminCostSummary["status"]): { label: string; tone: BadgeTone } {

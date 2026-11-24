@@ -113,6 +113,47 @@ class _Embedder:
         )
         return list(result.data[0].embedding)
 
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        """Nhúng nhiều đoạn trong một hoặc vài batch nhỏ.
+
+        Dùng cho warm-up nhãn lĩnh vực: tránh gọi API tuần tự 166 lần.
+        """
+        if not texts:
+            return []
+        client = self._get()
+        # Qwen compatible-mode giới hạn batch nhỏ; 10 là mức đã kiểm tra.
+        batch_size = 10
+        batches = [
+            texts[start : start + batch_size]
+            for start in range(0, len(texts), batch_size)
+        ]
+        semaphore = asyncio.Semaphore(5)
+
+        async def embed_batch(batch: list[str]):
+            async with semaphore:
+                return await client.embeddings.create(
+                    model=settings.embedding_model_name,
+                    input=batch,
+                )
+
+        results = await asyncio.gather(*(embed_batch(batch) for batch in batches))
+        vectors: list[list[float]] = []
+        total_tokens = 0
+        for result in results:
+            usage = getattr(result, "usage", None)
+            tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+            if not tokens:
+                tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            total_tokens += tokens
+            vectors.extend(list(item.embedding) for item in result.data)
+        await record_usage(
+            stage="embedding",
+            model=settings.embedding_model_name,
+            embedding_tokens=total_tokens,
+        )
+        return vectors
+
     async def close(self) -> None:
         """Đóng client. Không bao giờ ném lỗi."""
         if self._client is not None:
@@ -131,6 +172,11 @@ _embedder = _Embedder()
 async def embed(text: str) -> list[float]:
     """Nhúng một câu hỏi. Đây là hàm mọi tầng truy xuất nên gọi."""
     return await _embedder.embed(text)
+
+
+async def embed_many(texts: list[str]) -> list[list[float]]:
+    """Nhúng nhiều text, dùng cho batch warm-up."""
+    return await _embedder.embed_many(texts)
 
 
 def enabled() -> bool:

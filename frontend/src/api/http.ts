@@ -16,7 +16,12 @@ type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
 export async function request<T>(
   path: string,
-  init: { method?: HttpMethod; body?: unknown; timeoutMs?: number } = {},
+  init: {
+    method?: HttpMethod;
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), init.timeoutMs ?? REQUEST_TIMEOUT_MS);
@@ -29,7 +34,7 @@ export async function request<T>(
         ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: controller.signal,
+      signal: init.signal ?? controller.signal,
     });
 
     if (!response.ok) {

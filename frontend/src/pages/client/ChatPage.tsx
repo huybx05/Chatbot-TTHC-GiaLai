@@ -4,7 +4,7 @@ import { login, logout, register, restoreSession, type AuthUser } from "../../ap
 import { askChatStream, type StreamKetQua } from "../../api/chat";
 import { getFaqSuggestions } from "../../api/faq";
 import { ApiError } from "../../api/http";
-import { recordPageVisit } from "../../api/visits";
+import { getOrCreateVisitorId, recordPageVisit } from "../../api/visits";
 import {
   createChatSession,
   createGuestSession,
@@ -227,6 +227,8 @@ export default function ChatPage() {
   const [activeId, setActiveId] = useState("");
   const activeIdRef = useRef("");
   const visitRecorded = useRef(false);
+  const visitorIdRef = useRef<string | null>(null);
+  if (!visitorIdRef.current) visitorIdRef.current = getOrCreateVisitorId();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [prefill, setPrefill] = useState("");
   const [suggestions, setSuggestions] =
@@ -320,7 +322,9 @@ export default function ChatPage() {
   useEffect(() => {
     if (visitRecorded.current) return;
     visitRecorded.current = true;
-    void recordPageVisit().catch(() => {
+    const visitorId = visitorIdRef.current;
+    if (!visitorId) return;
+    void recordPageVisit(visitorId).catch(() => {
       // Lỗi đếm lượt truy cập không được ảnh hưởng tới chat.
     });
   }, []);

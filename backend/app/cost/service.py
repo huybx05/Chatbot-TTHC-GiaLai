@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import contextvars
 import json
 import logging
@@ -216,6 +217,7 @@ def summary_sync() -> dict[str, Any]:
             text(
                 """
                 SELECT m.model_key,
+                       m.provider,
                        COUNT(e.id) AS calls,
                        COALESCE(SUM(e.input_tokens), 0) AS input_tokens,
                        COALESCE(SUM(e.output_tokens), 0) AS output_tokens,
@@ -227,7 +229,7 @@ def summary_sync() -> dict[str, Any]:
                   ON e.model_key = m.model_key
                  AND e.occurred_at >= :start AND e.occurred_at < :end
                 WHERE m.active = TRUE
-                GROUP BY m.model_key
+                GROUP BY m.model_key, m.provider
                 ORDER BY cost DESC, m.model_key
                 """
             ),
@@ -248,6 +250,32 @@ def summary_sync() -> dict[str, Any]:
             ),
             {"start": month_start, "end": month_end},
         ).mappings().all()
+        by_peak = conn.execute(
+            text(
+                """
+                SELECT is_peak,
+                       COUNT(*)::int AS calls,
+                       COALESCE(SUM(cost_micro_usd), 0) AS cost
+                FROM ai_usage_events
+                WHERE occurred_at >= :start AND occurred_at < :end
+                  AND model_key IN (SELECT model_key FROM ai_models WHERE active)
+                GROUP BY is_peak ORDER BY is_peak
+                """
+            ),
+            {"start": month_start, "end": month_end},
+        ).mappings().all()
+        answered_month = conn.execute(
+            text(
+                """
+                SELECT COUNT(*)::int AS answered
+                FROM chat_messages
+                WHERE role = 'assistant'
+                  AND metadata ->> 'status' = 'answered'
+                  AND created_at >= :start AND created_at < :end
+                """
+            ),
+            {"start": month_start, "end": month_end},
+        ).scalar_one()
         recent = conn.execute(
             text(
                 """
@@ -278,6 +306,19 @@ def summary_sync() -> dict[str, Any]:
         ).mappings().all()
 
     spent = _usd(month_row["cost"])
+    local_now = now.astimezone(LOCAL_TIMEZONE)
+    days_in_month = calendar.monthrange(local_now.year, local_now.month)[1]
+    elapsed_days = max(1, local_now.day)
+    forecast = round(spent / elapsed_days * days_in_month, 6) if spent else 0.0
+    cache_total = int(month_row["input_tokens"]) + int(month_row["cached_tokens"])
+    cache_hit_rate = (
+        round(int(month_row["cached_tokens"]) / cache_total * 100, 2)
+        if cache_total
+        else None
+    )
+    cost_per_answer = (
+        round(spent / int(answered_month), 6) if int(answered_month) else None
+    )
     return {
         "budget_usd": MONTHLY_BUDGET_USD,
         "spent_usd": spent,
@@ -296,9 +337,15 @@ def summary_sync() -> dict[str, Any]:
             "cached": int(month_row["cached_tokens"]),
             "output": int(month_row["output_tokens"]),
         },
+        "forecast_usd": forecast,
+        "days_elapsed": elapsed_days,
+        "days_in_month": days_in_month,
+        "cost_per_answer_usd": cost_per_answer,
+        "cache_hit_rate": cache_hit_rate,
         "by_model": [
             {
                 "model": row["model_key"],
+                "provider": row["provider"],
                 "calls": int(row["calls"]),
                 "input_tokens": int(row["input_tokens"]),
                 "output_tokens": int(row["output_tokens"]),
@@ -311,6 +358,14 @@ def summary_sync() -> dict[str, Any]:
         "by_stage": [
             {"stage": row["stage"], "calls": int(row["calls"]), "cost_usd": _usd(row["cost"])}
             for row in by_stage
+        ],
+        "by_peak": [
+            {
+                "is_peak": bool(row["is_peak"]),
+                "calls": int(row["calls"]),
+                "cost_usd": _usd(row["cost"]),
+            }
+            for row in by_peak
         ],
         "recent": [
             {

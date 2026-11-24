@@ -7,7 +7,7 @@
  */
 
 @import "tailwindcss";
-@import "material-symbols/outlined.css";
+@import "./material-symbols.css";
 
 @theme {
   /* Nền và bề mặt */

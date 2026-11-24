@@ -126,3 +126,7 @@ graphify-out/*
 
 # Môi trường RAGAS local
 .venv-ragas/
+
+/PROMPT_REALTIME_DASHBOARD_GIA_LAI_CHATBOT.md
+
+/dashboard_admin.md

@@ -11,10 +11,12 @@ này chỉ ghi bảng ``faq``, không đụng dữ liệu thủ tục.
 """
 
 import logging
+import socket
 import time
 from datetime import datetime
 from io import BytesIO
 from typing import Any, Literal
+from urllib.parse import urlparse
 from uuid import UUID
 
 from elasticsearch import Elasticsearch
@@ -75,6 +77,16 @@ def _make_es_client() -> Elasticsearch:
         basic_auth=basic_auth,
         request_timeout=settings.elastic_request_timeout,
     )
+
+
+def _check_seaweedfs() -> None:
+    parsed = urlparse(settings.s3_endpoint.rstrip("/"))
+    host = parsed.hostname
+    if not host:
+        raise ValueError("invalid s3 endpoint")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    with socket.create_connection((host, port), timeout=1):
+        pass
 
 
 def _make_qdrant_client() -> QdrantClient:
@@ -183,6 +195,12 @@ def system_status() -> dict[str, Any]:
         )
     except Exception as exc:  # pragma: no cover
         services["qdrant"] = _fail(exc, collections={})
+
+    try:
+        _check_seaweedfs()
+        services["seaweedfs"] = _ok()
+    except Exception as exc:  # pragma: no cover
+        services["seaweedfs"] = _fail(exc)
 
     return {"services": services}
 

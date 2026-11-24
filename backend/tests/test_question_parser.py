@@ -6,6 +6,7 @@ import json
 import pytest
 from backend.app.rag import graph_query
 from backend.app.rag.resolve import Resolution
+from backend.app.rag.resolver import ProcedureResolution
 from backend.app.workflow import question_parser as qp
 from backend.app.workflow.question_frame import Facet, QuestionScope
 
@@ -158,3 +159,32 @@ def test_constraint_dung_value_van_chap_nhan_nhu_text() -> None:
     ]
     frame = qp.parse_frame(json.dumps(value, ensure_ascii=False))
     assert frame["requests"][0]["constraints"][0]["text"] == "Bộ Nông nghiệp và Môi trường"
+
+
+def test_scope_ngoai_he_thong_co_candidate_manh_thi_hoi_lai() -> None:
+    parsed = qp.ParseResult(qp.parse_frame(json.dumps(_frame(scope="out_of_scope"))))
+    resolution = Resolution(question="x")
+    resolution.procedure = ProcedureResolution(
+        code="1.005095",
+        name="Phúc khảo bài thi tốt nghiệp trung học phổ thông",
+        method="vector",
+        confidence=0.75,
+    )
+    decision = qp.to_router_decision(parsed, resolution)
+    assert decision.branch == ""
+    assert decision.signal == "clarify"
+    assert decision.clarify["options"][0]["value"] == "1.005095"
+
+
+def test_scope_ngoai_he_thong_candidate_yeu_van_tu_choi() -> None:
+    parsed = qp.ParseResult(qp.parse_frame(json.dumps(_frame(scope="out_of_scope"))))
+    resolution = Resolution(question="x")
+    resolution.procedure = ProcedureResolution(
+        code="1.005095",
+        name="Phúc khảo bài thi tốt nghiệp trung học phổ thông",
+        method="vector",
+        confidence=0.50,
+    )
+    decision = qp.to_router_decision(parsed, resolution)
+    assert decision.signal == "empty"
+    assert decision.branch == ""

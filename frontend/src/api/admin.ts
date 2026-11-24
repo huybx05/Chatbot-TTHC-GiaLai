@@ -232,6 +232,11 @@ export type AdminCostSummary = {
   remaining_usd: number;
   percent: number;
   status: "normal" | "notice" | "warning" | "over";
+  forecast_usd: number;
+  days_elapsed: number;
+  days_in_month: number;
+  cost_per_answer_usd: number | null;
+  cache_hit_rate: number | null;
   month_start: string;
   month_end: string;
   today_usd: number;
@@ -240,6 +245,7 @@ export type AdminCostSummary = {
   tokens: { input: number; cached: number; output: number };
   by_model: Array<{
     model: string;
+    provider: string;
     calls: number;
     input_tokens: number;
     output_tokens: number;
@@ -248,6 +254,7 @@ export type AdminCostSummary = {
     cost_usd: number;
   }>;
   by_stage: Array<{ stage: string; calls: number; cost_usd: number }>;
+  by_peak: Array<{ is_peak: boolean; calls: number; cost_usd: number }>;
   recent: Array<{
     occurred_at: string;
     stage: string;
@@ -279,16 +286,88 @@ export type AdminCostSummary = {
   }>;
 };
 
-export function getAdminCostSummary() {
-  return request<AdminCostSummary>("/api/admin/costs/summary");
+export function getAdminCostSummary(signal?: AbortSignal) {
+  return request<AdminCostSummary>("/api/admin/costs/summary", { signal });
 }
 
 export type AdminSystemStatus = {
-  services: Record<"api" | "postgresql" | "neo4j" | "elasticsearch" | "qdrant", ServiceStatus>;
+  services: Record<
+    "api" | "postgresql" | "neo4j" | "elasticsearch" | "qdrant" | "seaweedfs",
+    ServiceStatus
+  >;
 };
 
-export function getAdminSystemStatus() {
-  return request<AdminSystemStatus>("/api/admin/system/status");
+export function getAdminSystemStatus(signal?: AbortSignal) {
+  return request<AdminSystemStatus>(`/api/admin/system/status?_=${Date.now()}`, {
+    signal,
+  });
+}
+
+export type DashboardRange =
+  | "1h"
+  | "24h"
+  | "7d"
+  | "30d"
+  | "90d"
+  | "custom";
+
+function dashboardQuery(range: DashboardRange, from = "", to = ""): string {
+  const params = new URLSearchParams({ range });
+  if (range === "custom" && from && to) {
+    params.set("from", from);
+    params.set("to", to);
+  }
+  params.set("_", String(Date.now()));
+  return params.toString();
+}
+
+export type AdminDashboardOverview = {
+  generated_at: string;
+  status: "ok" | "partial";
+  window: { range: string; from: string; to: string };
+  kpis: {
+    active_users: number;
+    active_sessions: number;
+    active_guests: number;
+    active_visitors: number;
+    questions_today: number;
+    visits_today: number;
+    answered_rate: number | null;
+    p50_latency_ms: number | null;
+    p95_latency_ms: number | null;
+    average_latency_ms: number | null;
+    cost_today_usd: number;
+    input_tokens_today: number;
+    output_tokens_today: number;
+  };
+  status_counts: {
+    answered: number;
+    clarify: number;
+    abstained: number;
+    error: number;
+    total: number;
+  };
+  services: Record<string, { status: "ok" | "warn" | "down" | "unknown"; latency_ms: number | null }>;
+  alerts: Array<{ level: "info" | "warn" | "error"; service: string; message: string }>;
+  recent_activity: Array<{
+    occurred_at: string;
+    status: string;
+    latency_ms: number | null;
+    source: string;
+    procedure_code: string;
+  }>;
+};
+
+export function getAdminDashboardOverview(
+  range: DashboardRange = "24h",
+  from = "",
+  to = "",
+  signal?: AbortSignal,
+) {
+  return request<AdminDashboardOverview>(
+    `/api/admin/dashboard/overview?${dashboardQuery(range, from, to)}`,
+    { signal },
+  );
 }
 
 export function getAdminProcedures(q = "") {
@@ -680,4 +759,95 @@ export function askAdminWorkflow(question: string) {
     method: "POST",
     body: { question },
   });
+}
+
+
+export type AdminDashboardAnalytics = {
+  generated_at: string;
+  window: { range: string; from: string; to: string };
+  bucket_unit: "minute" | "hour" | "day" | "week";
+  series: Array<{
+    bucket: string;
+    questions: number;
+    visits: number;
+    unique_visitors: number;
+    answered: number;
+    total: number;
+    p50_latency_ms: number | null;
+    p95_latency_ms: number | null;
+    ttft_p50_ms: number | null;
+    ttft_p95_ms: number | null;
+  }>;
+  unique_visitors: number;
+  questions_per_session: number | null;
+  ttft_p50_ms: number | null;
+  ttft_p95_ms: number | null;
+  sources: Array<{
+    source: string;
+    count: number;
+    errors: number;
+    error_rate: number | null;
+    p50_latency_ms: number | null;
+    p95_latency_ms: number | null;
+  }>;
+  top_procedures: Array<{ procedure_code: string; procedure_name: string; count: number }>;
+  comparison: {
+    current: {
+      unique_visitors: number;
+      visits: number;
+      questions: number;
+      sessions: number;
+      assistant_total: number;
+      answered: number;
+      answered_rate: number | null;
+      p95_latency_ms: number | null;
+      ttft_p50_ms: number | null;
+      ttft_p95_ms: number | null;
+      cost_usd: number;
+    };
+    previous: {
+      unique_visitors: number;
+      visits: number;
+      questions: number;
+      sessions: number;
+      assistant_total: number;
+      answered: number;
+      answered_rate: number | null;
+      p95_latency_ms: number | null;
+      ttft_p50_ms: number | null;
+      ttft_p95_ms: number | null;
+      cost_usd: number;
+    };
+    unique_visitors_delta: number | null;
+    visits_delta: number | null;
+    questions_delta: number | null;
+    sessions_delta: number | null;
+    answered_rate_delta: number | null;
+    p95_latency_delta: number | null;
+    cost_delta: number | null;
+  };
+  cost_series: Array<{
+    bucket: string;
+    cost_usd: number;
+    input_tokens: number;
+    output_tokens: number;
+  }>;
+  cost_by_stage: Array<{
+    stage: string;
+    cost_usd: number;
+    calls: number;
+    tokens: number;
+  }>;
+};
+
+export function getAdminDashboardAnalytics(
+  range: DashboardRange = "24h",
+  from = "",
+  to = "",
+  signal?: AbortSignal,
+) {
+  return request<AdminDashboardAnalytics>(
+    `/api/admin/dashboard/analytics?${dashboardQuery(range, from, to)}`,
+    { signal },
+  );
 }

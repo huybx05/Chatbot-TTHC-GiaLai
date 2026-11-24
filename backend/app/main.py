@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,6 +13,7 @@ from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.app.api.admin import router as admin_router
+from backend.app.api.admin_dashboard import router as admin_dashboard_router
 from backend.app.api.chat import router as chat_router
 from backend.app.api.chat_sessions import router as chat_sessions_router
 from backend.app.api.costs import router as costs_router
@@ -22,6 +24,7 @@ from backend.app.api.faq_admin import router as faq_admin_router
 from backend.app.api.feedback import router as feedback_router
 from backend.app.api.guest_sessions import cleanup_expired_guest_sessions
 from backend.app.api.guest_sessions import router as guest_sessions_router
+from backend.app.api.presence import router as presence_router
 from backend.app.api.procedures_export import router as procedures_export_router
 from backend.app.api.tts import router as tts_router
 from backend.app.api.visits import router as visits_router
@@ -29,7 +32,7 @@ from backend.app.auth.router import router as auth_router
 from backend.app.auth.security import cleanup_expired_sessions
 from backend.app.auth.session_factory import engine
 from backend.app.config import settings
-from backend.app.rag import embeddings, hybrid
+from backend.app.rag import embeddings, field_lookup, hybrid
 from backend.app.security_headers import SecurityHeadersMiddleware
 from backend.app.workflow import question_parser
 
@@ -75,15 +78,26 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """
     cleanup_task = asyncio.create_task(_cleanup_sessions_periodically())
     guest_cleanup_task = asyncio.create_task(_cleanup_guest_sessions_periodically())
+    field_warmup_task: asyncio.Task[None] | None = None
+    # Không warm-up trong pytest: tránh gọi API embedding ngoài ý muốn.
+    if os.getenv("PYTEST_CURRENT_TEST") is None and os.getenv(
+        "FIELD_LOOKUP_WARMUP", "1"
+    ).strip().lower() not in {"0", "false", "no", "off"}:
+        field_warmup_task = asyncio.create_task(field_lookup.warmup())
     try:
         yield
     finally:
         cleanup_task.cancel()
         guest_cleanup_task.cancel()
+        if field_warmup_task is not None:
+            field_warmup_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cleanup_task
         with contextlib.suppress(asyncio.CancelledError):
             await guest_cleanup_task
+        if field_warmup_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await field_warmup_task
         await question_parser.close_client()
         await embeddings.close()
         await hybrid.close()
@@ -161,6 +175,7 @@ app.include_router(auth_router, prefix=settings.api_v1_prefix)
 app.include_router(chat_sessions_router, prefix=settings.api_v1_prefix)
 app.include_router(procedures_export_router, prefix="/api/admin")
 app.include_router(admin_router, prefix="/api/admin")
+app.include_router(admin_dashboard_router, prefix="/api/admin")
 app.include_router(faq_admin_router, prefix="/api/admin")
 app.include_router(costs_router, prefix="/api/admin")
 app.include_router(chat_router)
@@ -170,6 +185,7 @@ app.include_router(document_router, prefix=settings.api_v1_prefix)
 app.include_router(evaluation_router, prefix=settings.api_v1_prefix)
 app.include_router(faq_router, prefix=settings.api_v1_prefix)
 app.include_router(visits_router, prefix=settings.api_v1_prefix)
+app.include_router(presence_router, prefix=settings.api_v1_prefix)
 app.include_router(tts_router, prefix=settings.api_v1_prefix)
 
 

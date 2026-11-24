@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 PARSER_TIMEOUT_S = float(os.getenv("ROUTER_TIMEOUT_S", "10"))
 PARSER_TEMPERATURE = 0.0
+#: Khi parser nói out_of_scope nhưng resolver vẫn có thủ tục gần,
+#: chỉ hỏi lại nếu ứng viên đủ mạnh. Không tự động trả lời.
+SCOPE_CLARIFY_MIN_CONFIDENCE = 0.70
 TAT_SUY_NGHI: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 CACHE_MAX = 512
 MAX_SUBJECTS = 6
@@ -760,7 +763,9 @@ async def parse_question(
     frame = _apply_notes_facet(parse_frame(content), original_question or question)
     frame = _apply_facet_guards(frame, original_question or question)
     frame = _merge_duplicate_requests(frame)
-    field_text = await field_lookup.extract_field(original_question or question)
+    field_text = ""
+    if _needs_field_lookup(frame):
+        field_text = await field_lookup.extract_field(original_question or question)
     if field_text:
         for request in frame["requests"]:
             if (
@@ -791,6 +796,18 @@ async def parse_question(
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
     return result
+
+
+def _needs_field_lookup(frame: dict[str, Any]) -> bool:
+    return any(
+        str(request.get("operation") or "") in {"list", "count"}
+        and str(request.get("facet") or "") == "general_info"
+        and not any(
+            item.get("type") == "field"
+            for item in (request.get("constraints") or [])
+        )
+        for request in (frame.get("requests") or [])
+    )
 
 
 def _has_procedure_query(frame: dict[str, Any]) -> bool:
@@ -963,6 +980,34 @@ def to_router_decision(
             clarify=ClarifyInfo(question="Bạn muốn hỏi đối tượng nào?", options=[]),
             **common,
         )
+    if frame["scope"] == QuestionScope.OUT_OF_SCOPE:
+        candidate = resolution.procedure
+        if (
+            candidate.code
+            and candidate.confidence >= SCOPE_CLARIFY_MIN_CONFIDENCE
+        ):
+            label = candidate.name or candidate.code
+            return RouterDecision(
+                signal=BranchSignal.CLARIFY.value,
+                reason=(
+                    "scope=out_of_scope nhưng resolver tìm được thủ tục gần "
+                    f"{candidate.code} ({candidate.confidence:.2f})"
+                ),
+                clarify=ClarifyInfo(
+                    question=(
+                        f"Bạn có muốn tra cứu thủ tục “{label}” "
+                        f"(mã {candidate.code}) không?"
+                    ),
+                    options=[
+                        {
+                            "value": candidate.code,
+                            "label": label,
+                            "hint": f"mã {candidate.code}",
+                        }
+                    ],
+                ),
+                **common,
+            )
     if frame["scope"] in {QuestionScope.OUT_OF_SCOPE, QuestionScope.SMALLTALK}:
         return RouterDecision(
             signal=BranchSignal.EMPTY.value,
