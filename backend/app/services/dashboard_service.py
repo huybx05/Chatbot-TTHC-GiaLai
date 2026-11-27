@@ -31,6 +31,12 @@ _CACHE: dict[str, tuple[float, DashboardOverviewResponse]] = {}
 _ANALYTICS_CACHE: dict[str, tuple[float, DashboardAnalyticsResponse]] = {}
 
 
+def invalidate_dashboard_caches() -> None:
+    """Xóa cache ngay khi có message mới để dashboard không chờ TTL."""
+    _CACHE.clear()
+    _ANALYTICS_CACHE.clear()
+
+
 def _cache_key(
     range_key: str,
     from_date: date | None,
@@ -215,10 +221,36 @@ async def get_overview(
 
 
 def _build_series(metrics: dict[str, Any]) -> list[DashboardSeriesPoint]:
-    questions = {item["bucket"]: int(item["value"]) for item in metrics.get("questions", [])}
+    questions = {
+        item["bucket"]: int(item["value"]) for item in metrics.get("questions", [])
+    }
+    questions_users = {
+        item["bucket"]: int(item.get("users") or 0)
+        for item in metrics.get("questions", [])
+    }
+    questions_guests = {
+        item["bucket"]: int(item.get("guests") or 0)
+        for item in metrics.get("questions", [])
+    }
     visits = {item["bucket"]: int(item["value"]) for item in metrics.get("visits", [])}
+    visits_users = {
+        item["bucket"]: int(item.get("users") or 0)
+        for item in metrics.get("visits", [])
+    }
+    visits_guests = {
+        item["bucket"]: int(item.get("guests") or 0)
+        for item in metrics.get("visits", [])
+    }
     unique_visitors = {
         item["bucket"]: int(item["value"]) for item in metrics.get("unique_visitors", [])
+    }
+    unique_users = {
+        item["bucket"]: int(item.get("users") or 0)
+        for item in metrics.get("unique_visitors", [])
+    }
+    unique_guests = {
+        item["bucket"]: int(item.get("guests") or 0)
+        for item in metrics.get("unique_visitors", [])
     }
     assistant = {
         item["bucket"]: item
@@ -226,7 +258,12 @@ def _build_series(metrics: dict[str, Any]) -> list[DashboardSeriesPoint]:
     }
     buckets = list(metrics.get("buckets") or [])
     if not buckets:
-        buckets = sorted(set(questions) | set(visits) | set(assistant))
+        buckets = sorted(
+            set(questions)
+            | set(visits)
+            | set(unique_visitors)
+            | set(assistant)
+        )
     result: list[DashboardSeriesPoint] = []
     for bucket in buckets:
         item = assistant.get(bucket, {})
@@ -234,8 +271,14 @@ def _build_series(metrics: dict[str, Any]) -> list[DashboardSeriesPoint]:
             DashboardSeriesPoint(
                 bucket=bucket,
                 questions=questions.get(bucket, 0),
+                questions_users=questions_users.get(bucket, 0),
+                questions_guests=questions_guests.get(bucket, 0),
                 visits=visits.get(bucket, 0),
+                visits_users=visits_users.get(bucket, 0),
+                visits_guests=visits_guests.get(bucket, 0),
                 unique_visitors=unique_visitors.get(bucket, 0),
+                unique_users=unique_users.get(bucket, 0),
+                unique_guests=unique_guests.get(bucket, 0),
                 answered=int(item.get("answered") or 0),
                 total=int(item.get("total") or 0),
                 p50_latency_ms=_float_or_none(item.get("p50")),
@@ -281,8 +324,14 @@ def _totals(raw: dict[str, Any]) -> DashboardTotals:
     total = int(raw.get("assistant_total") or 0)
     return DashboardTotals(
         unique_visitors=int(raw.get("unique_visitors") or 0),
+        unique_users=int(raw.get("unique_users") or 0),
+        unique_guests=int(raw.get("unique_guests") or 0),
         visits=int(raw.get("visits") or 0),
+        visits_users=int(raw.get("visits_users") or 0),
+        visits_guests=int(raw.get("visits_guests") or 0),
         questions=int(raw.get("questions") or 0),
+        questions_users=int(raw.get("questions_users") or 0),
+        questions_guests=int(raw.get("questions_guests") or 0),
         sessions=int(raw.get("sessions") or 0),
         assistant_total=total,
         answered=answered,
@@ -333,6 +382,8 @@ def build_analytics(
         current=current,
         previous=previous,
         unique_visitors_delta=_delta(current.unique_visitors, previous.unique_visitors),
+        unique_users_delta=_delta(current.unique_users, previous.unique_users),
+        unique_guests_delta=_delta(current.unique_guests, previous.unique_guests),
         visits_delta=_delta(current.visits, previous.visits),
         questions_delta=_delta(current.questions, previous.questions),
         sessions_delta=_delta(current.sessions, previous.sessions),
@@ -350,6 +401,12 @@ def build_analytics(
         bucket_unit=str(metrics.get("bucket_unit") or "hour"),
         series=_build_series(metrics),
         unique_visitors=current.unique_visitors,
+        unique_users=current.unique_users,
+        unique_guests=current.unique_guests,
+        visits_users=current.visits_users,
+        visits_guests=current.visits_guests,
+        questions_users=current.questions_users,
+        questions_guests=current.questions_guests,
         questions_per_session=questions_per_session,
         ttft_p50_ms=current.ttft_p50_ms,
         ttft_p95_ms=current.ttft_p95_ms,

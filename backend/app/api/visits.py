@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from backend.app.auth.dependencies import OptionalUser
 from backend.app.db.postgres import engine
 from backend.app.services import dashboard_events
 
@@ -32,21 +33,32 @@ def _client_ip(request: Request) -> str | None:
 @router.post("")
 def record_page_visit(
     request: Request,
+    user: OptionalUser,
     payload: VisitPayload | None = None,
 ) -> dict[str, bool]:
     """Ghi một lượt truy cập; gọi khi trang chat người dân được mở."""
     visitor_id = (payload.visitor_id if payload else None) or ""
     visitor_id = visitor_id.strip()[:128]
     detail = {"visitor_id": visitor_id} if visitor_id else {}
+    user_id = int(user["id"]) if user else None
     with engine.begin() as conn:
         conn.execute(
             text(
                 """
-                INSERT INTO audit_logs (action, entity, entity_id, ip_address, detail)
-                VALUES ('page_view', 'client_chat', 'chat_page', :ip, CAST(:detail AS jsonb))
+                INSERT INTO audit_logs (
+                    user_id, action, entity, entity_id, ip_address, detail
+                )
+                VALUES (
+                    :user_id, 'page_view', 'client_chat', 'chat_page',
+                    :ip, CAST(:detail AS jsonb)
+                )
                 """
             ),
-            {"ip": _client_ip(request), "detail": json.dumps(detail)},
+            {
+                "user_id": user_id,
+                "ip": _client_ip(request),
+                "detail": json.dumps(detail),
+            },
         )
         visits_today = int(
             conn.execute(

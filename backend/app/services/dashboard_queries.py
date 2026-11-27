@@ -416,8 +416,9 @@ async def fetch_services() -> dict[str, dict[str, Any]]:
 def fetch_window_totals(start: datetime, end: datetime) -> dict[str, Any]:
     """Tổng hợp một cửa sổ để so sánh kỳ trước."""
     visitor = (
-        "COALESCE(NULLIF(detail ->> 'visitor_id', ''), "
-        "NULLIF(host(ip_address), ''), id::text)"
+        "CASE WHEN user_id IS NOT NULL THEN 'user:' || user_id::text "
+        "ELSE COALESCE(NULLIF(detail ->> 'visitor_id', ''), "
+        "NULLIF(host(ip_address), ''), id::text) END"
     )
     with engine.connect() as conn:
         row = conn.execute(
@@ -427,14 +428,42 @@ def fetch_window_totals(start: datetime, end: datetime) -> dict[str, Any]:
                   (SELECT COUNT(*) FROM audit_logs
                    WHERE action = 'page_view'
                      AND created_at >= :start AND created_at < :end)::int AS visits,
+                  (SELECT COUNT(*) FROM audit_logs
+                   WHERE action = 'page_view'
+                     AND user_id IS NOT NULL
+                     AND created_at >= :start AND created_at < :end)::int AS visits_users,
+                  (SELECT COUNT(*) FROM audit_logs
+                   WHERE action = 'page_view'
+                     AND user_id IS NULL
+                     AND created_at >= :start AND created_at < :end)::int AS visits_guests,
                   (SELECT COUNT(DISTINCT {visitor}) FROM audit_logs
                    WHERE action = 'page_view'
                      AND created_at >= :start AND created_at < :end)::int AS unique_visitors,
+                  (SELECT COUNT(DISTINCT user_id) FROM audit_logs
+                   WHERE action = 'page_view'
+                     AND user_id IS NOT NULL
+                     AND created_at >= :start AND created_at < :end)::int AS unique_users,
+                  (SELECT COUNT(DISTINCT {visitor}) FROM audit_logs
+                   WHERE action = 'page_view'
+                     AND user_id IS NULL
+                     AND created_at >= :start AND created_at < :end)::int AS unique_guests,
                   (SELECT COUNT(*) FROM chat_messages m
                    JOIN chat_sessions s ON s.id = m.session_id
                    WHERE s.deleted_at IS NULL
                      AND m.role = 'user'
                      AND m.created_at >= :start AND m.created_at < :end)::int AS questions,
+                  (SELECT COUNT(*) FROM chat_messages m
+                   JOIN chat_sessions s ON s.id = m.session_id
+                   WHERE s.deleted_at IS NULL
+                     AND m.role = 'user'
+                     AND s.user_id IS NOT NULL
+                     AND m.created_at >= :start AND m.created_at < :end)::int AS questions_users,
+                  (SELECT COUNT(*) FROM chat_messages m
+                   JOIN chat_sessions s ON s.id = m.session_id
+                   WHERE s.deleted_at IS NULL
+                     AND m.role = 'user'
+                     AND s.user_id IS NULL
+                     AND m.created_at >= :start AND m.created_at < :end)::int AS questions_guests,
                   (SELECT COUNT(DISTINCT m.session_id) FROM chat_messages m
                    JOIN chat_sessions s ON s.id = m.session_id
                    WHERE s.deleted_at IS NULL
@@ -495,14 +524,22 @@ def fetch_dashboard_analytics(start: datetime, end: datetime, range_key: str) ->
     unit, interval = choose_bucket(range_key, start, end)
     buckets = fetch_buckets(start, end, unit, interval)
     visitor = (
-        "COALESCE(NULLIF(detail ->> 'visitor_id', ''), "
-        "NULLIF(host(ip_address), ''), id::text)"
+        "CASE WHEN user_id IS NOT NULL THEN 'user:' || user_id::text "
+        "ELSE COALESCE(NULLIF(detail ->> 'visitor_id', ''), "
+        "NULLIF(host(ip_address), ''), id::text) END"
     )
     with engine.connect() as conn:
         questions = conn.execute(
             text(
                 """
-                SELECT date_trunc(:unit, m.created_at) AS bucket, COUNT(*)::int AS value
+                SELECT date_trunc(:unit, m.created_at) AS bucket,
+                       COUNT(*)::int AS value,
+                       COUNT(*) FILTER (
+                         WHERE s.user_id IS NOT NULL
+                       )::int AS users,
+                       COUNT(*) FILTER (
+                         WHERE s.user_id IS NULL
+                       )::int AS guests
                 FROM chat_messages m
                 JOIN chat_sessions s ON s.id = m.session_id
                 WHERE s.deleted_at IS NULL
@@ -517,7 +554,14 @@ def fetch_dashboard_analytics(start: datetime, end: datetime, range_key: str) ->
         visits = conn.execute(
             text(
                 """
-                SELECT date_trunc(:unit, created_at) AS bucket, COUNT(*)::int AS value
+                SELECT date_trunc(:unit, created_at) AS bucket,
+                       COUNT(*)::int AS value,
+                       COUNT(*) FILTER (
+                         WHERE user_id IS NOT NULL
+                       )::int AS users,
+                       COUNT(*) FILTER (
+                         WHERE user_id IS NULL
+                       )::int AS guests
                 FROM audit_logs
                 WHERE action = 'page_view' AND created_at >= :start AND created_at < :end
                 GROUP BY 1 ORDER BY 1
@@ -530,7 +574,13 @@ def fetch_dashboard_analytics(start: datetime, end: datetime, range_key: str) ->
             text(
                 f"""
                 SELECT date_trunc(:unit, created_at) AS bucket,
-                       COUNT(DISTINCT {visitor})::int AS value
+                       COUNT(DISTINCT {visitor})::int AS value,
+                       COUNT(DISTINCT user_id) FILTER (
+                         WHERE user_id IS NOT NULL
+                       )::int AS users,
+                       COUNT(DISTINCT {visitor}) FILTER (
+                         WHERE user_id IS NULL
+                       )::int AS guests
                 FROM audit_logs
                 WHERE action = 'page_view' AND created_at >= :start AND created_at < :end
                 GROUP BY 1 ORDER BY 1

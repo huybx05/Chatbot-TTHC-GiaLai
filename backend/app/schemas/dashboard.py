@@ -75,8 +75,14 @@ class DashboardOverviewResponse(BaseModel):
 class DashboardSeriesPoint(BaseModel):
     bucket: datetime
     questions: int = 0
+    questions_users: int = 0
+    questions_guests: int = 0
     visits: int = 0
+    visits_users: int = 0
+    visits_guests: int = 0
     unique_visitors: int = 0
+    unique_users: int = 0
+    unique_guests: int = 0
     answered: int = 0
     total: int = 0
     p50_latency_ms: float | None = None
@@ -102,8 +108,14 @@ class DashboardTopProcedure(BaseModel):
 
 class DashboardTotals(BaseModel):
     unique_visitors: int = 0
+    unique_users: int = 0
+    unique_guests: int = 0
     visits: int = 0
+    visits_users: int = 0
+    visits_guests: int = 0
     questions: int = 0
+    questions_users: int = 0
+    questions_guests: int = 0
     sessions: int = 0
     assistant_total: int = 0
     answered: int = 0
@@ -118,6 +130,8 @@ class DashboardComparison(BaseModel):
     current: DashboardTotals
     previous: DashboardTotals
     unique_visitors_delta: float | None = None
+    unique_users_delta: float | None = None
+    unique_guests_delta: float | None = None
     visits_delta: float | None = None
     questions_delta: float | None = None
     sessions_delta: float | None = None
@@ -146,6 +160,12 @@ class DashboardAnalyticsResponse(BaseModel):
     bucket_unit: str
     series: list[DashboardSeriesPoint]
     unique_visitors: int = 0
+    unique_users: int = 0
+    unique_guests: int = 0
+    visits_users: int = 0
+    visits_guests: int = 0
+    questions_users: int = 0
+    questions_guests: int = 0
     questions_per_session: float | None = None
     ttft_p50_ms: float | None = None
     ttft_p95_ms: float | None = None

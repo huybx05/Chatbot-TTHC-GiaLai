@@ -80,11 +80,21 @@ MAX_LIMIT = 100_000
 #: ``'10. TAI_NGUYEN_MOI_TRUONG'``, không hiển thị được cho người dân. Slug không có
 #: trong bảng thì :func:`_domain_label` tự làm sạch, nên thêm nhóm mới vẫn chạy.
 DOMAIN_GROUP_LABELS: dict[str, str] = {
-    "TAI_NGUYEN_MOI_TRUONG": "Tài nguyên và Môi trường",
-    "TU_PHAP_BO_TRO": "Tư pháp và Bổ trợ tư pháp",
-    "XAY_DUNG_GIAO_THONG": "Xây dựng và Giao thông",
-    "Y_TE_SUC_KHOE": "Y tế và Sức khỏe",
-    "LAO_DONG_AN_SINH_XA_HOI": "Lao động, An sinh xã hội",
+    "THONG_TIN_KHOA_HOC_CONG_NGHE": "Thông tin, khoa học và công nghệ",
+    "CONG_THUONG_NANG_LUONG": "Công thương và năng lượng",
+    "TU_PHAP_BO_TRO": "Tư pháp và bổ trợ tư pháp",
+    "NONG_LAM_THUY_SAN": "Nông, lâm, thủy sản",
+    "XAY_DUNG_GIAO_THONG": "Xây dựng và giao thông",
+    "TAI_NGUYEN_MOI_TRUONG": "Tài nguyên và môi trường",
+    "VAN_HOA_THE_THAO_DU_LICH": "Văn hóa, thể thao và du lịch",
+    "LAO_DONG_AN_SINH_XA_HOI": "Lao động, an sinh xã hội",
+    "Y_TE_SUC_KHOE": "Y tế và sức khỏe",
+    "DOANH_NGHIEP_DAU_TU": "Doanh nghiệp và đầu tư",
+    "NOI_VU_TON_GIAO_DAN_TOC": "Nội vụ, tôn giáo và dân tộc",
+    "GIAO_DUC_DAO_TAO": "Giáo dục và đào tạo",
+    "QUOC_PHONG_NGOAI_VU": "Quốc phòng và ngoại vụ",
+    "TAI_CHINH_NGAN_SACH": "Tài chính và ngân sách",
+    "AN_NINH_TRAT_TU_CU_TRU": "An ninh, trật tự và cư trú",
 }
 
 

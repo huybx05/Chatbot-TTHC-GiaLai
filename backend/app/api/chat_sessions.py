@@ -13,7 +13,7 @@ from sqlalchemy.engine import Connection
 
 from backend.app.auth.dependencies import CurrentUser
 from backend.app.db.postgres import engine
-from backend.app.services import dashboard_events
+from backend.app.services import dashboard_events, dashboard_service
 
 router = APIRouter(prefix="/chat-sessions", tags=["chat sessions"])
 
@@ -201,6 +201,7 @@ def persist_chat_message(
             },
         ).scalar_one()
     if role == "assistant":
+        dashboard_service.invalidate_dashboard_caches()
         dashboard_events.publish_event(
             "chat.completed",
             {

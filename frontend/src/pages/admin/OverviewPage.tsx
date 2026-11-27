@@ -27,6 +27,8 @@ import {
 } from "./DashboardWidgets";
 
 type RangeKey = DashboardRange;
+type TrafficMetric = "both" | "questions" | "visits" | "visitors";
+type TrafficAudience = "all" | "users" | "guests";
 
 const RANGE_OPTIONS: Array<{ value: RangeKey; label: string }> = [
   { value: "1h", label: "1 giờ gần nhất" },
@@ -351,7 +353,8 @@ export default function OverviewPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
-  const [trafficView, setTrafficView] = useState<"both" | "questions" | "visits" | "visitors">("both");
+  const [trafficView, setTrafficView] = useState<TrafficMetric>("both");
+  const [trafficAudience, setTrafficAudience] = useState<TrafficAudience>("all");
   const [ragSource, setRagSource] = useState("all");
   const [costStage, setCostStage] = useState("all");
   const [recentStatus, setRecentStatus] = useState("all");
@@ -413,12 +416,20 @@ export default function OverviewPage() {
 
   const { status: liveStatus } = useDashboardEvents(
     (event) => {
+      if (event.event === "chat.completed") {
+        void loadData(true);
+        return;
+      }
       if (event.event !== "dashboard.snapshot") return;
       const snapshot = event as unknown as AdminDashboardOverview;
-      if (snapshot?.kpis) {
-        setOverview(snapshot);
-        setUpdatedAt(new Date());
+      if (!snapshot?.kpis) return;
+      const previousAt = Date.parse(overview?.generated_at ?? "");
+      const nextAt = Date.parse(snapshot.generated_at ?? "");
+      if (Number.isFinite(previousAt) && Number.isFinite(nextAt) && previousAt > nextAt) {
+        return;
       }
+      setOverview(snapshot);
+      setUpdatedAt(new Date());
     },
     effectiveRange,
     queryFrom,
@@ -465,17 +476,82 @@ export default function OverviewPage() {
 
   const trafficOption = useMemo(() => {
     const trafficSeries: Array<{ name: string; data: number[]; color: string }> = [];
+    const audience = trafficAudience;
+    const pick = (total: number[], users: number[], guests: number[]) => {
+      if (audience === "users") return users;
+      if (audience === "guests") return guests;
+      return total;
+    };
+
     if (trafficView === "both" || trafficView === "questions") {
-      trafficSeries.push({ name: "Câu hỏi", data: series.map((item) => item.questions), color: COLORS.primary });
+      trafficSeries.push({
+        name: "Câu hỏi",
+        data: pick(
+          series.map((item) => item.questions),
+          series.map((item) => item.questions_users),
+          series.map((item) => item.questions_guests),
+        ),
+        color: COLORS.primary,
+      });
     }
     if (trafficView === "both" || trafficView === "visits") {
-      trafficSeries.push({ name: "Lượt truy cập", data: series.map((item) => item.visits), color: COLORS.gold });
+      trafficSeries.push({
+        name: "Lượt truy cập",
+        data: pick(
+          series.map((item) => item.visits),
+          series.map((item) => item.visits_users),
+          series.map((item) => item.visits_guests),
+        ),
+        color: COLORS.gold,
+      });
     }
-    if (trafficView === "both" || trafficView === "visitors") {
-      trafficSeries.push({ name: "Khách truy cập", data: series.map((item) => item.unique_visitors), color: COLORS.blue });
+    if (trafficView === "visitors") {
+      if (audience === "all") {
+        trafficSeries.push(
+          {
+            name: "Tổng người truy cập",
+            data: series.map((item) => item.unique_visitors),
+            color: COLORS.green,
+          },
+          {
+            name: "Người dùng",
+            data: series.map((item) => item.unique_users),
+            color: COLORS.blue,
+          },
+          {
+            name: "Khách vãng lai",
+            data: series.map((item) => item.unique_guests),
+            color: COLORS.gold,
+          },
+        );
+      } else {
+        trafficSeries.push({
+          name: audience === "users" ? "Người dùng" : "Khách vãng lai",
+          data: series.map((item) =>
+            audience === "users" ? item.unique_users : item.unique_guests,
+          ),
+          color: audience === "users" ? COLORS.blue : COLORS.gold,
+        });
+      }
+    }
+    if (trafficView === "both") {
+      trafficSeries.push({
+        name:
+          audience === "users"
+            ? "Người dùng truy cập"
+            : audience === "guests"
+              ? "Khách vãng lai truy cập"
+              : "Tổng người truy cập",
+        data: pick(
+          series.map((item) => item.unique_visitors),
+          series.map((item) => item.unique_users),
+          series.map((item) => item.unique_guests),
+        ),
+        color: COLORS.blue,
+      });
     }
     return lineOption(labels, trafficSeries);
-  }, [labels, series, trafficView]);
+  }, [labels, series, trafficAudience, trafficView]);
 
   const ttftOption = useMemo(() => {
     const hasTtft = series.some((item) => item.ttft_p50_ms !== null || item.ttft_p95_ms !== null);
@@ -562,7 +638,7 @@ export default function OverviewPage() {
     const rows = overview?.recent_activity ?? [];
     const filtered =
       recentStatus === "all" ? rows : rows.filter((item) => item.status === recentStatus);
-    return filtered.slice(0, 8);
+    return filtered.slice(0, 10);
   }, [overview?.recent_activity, recentStatus]);
 
   const comparison = analytics?.comparison;
@@ -797,9 +873,27 @@ export default function OverviewPage() {
         </DashboardSection>
 
         <DashboardSection id="traffic" number="02" title="Người dùng và lưu lượng truy cập" description="Theo dõi số lượng người truy cập, lượt truy cập và câu hỏi theo thời gian.">
-          <div className="mb-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mb-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
             <div className="rounded-lg border border-border-color/70 bg-secondary-surface/40 p-3">
               <p className="text-[11px] font-bold uppercase tracking-wide text-text-secondary">Người dùng truy cập</p>
+              <p className="mt-1 text-xl font-bold">{formatNumber(analytics?.unique_users)}</p>
+              <DeltaBadge
+                value={comparison?.unique_users_delta ?? null}
+                current={comparison?.current.unique_users}
+                previous={comparison?.previous.unique_users}
+              />
+            </div>
+            <div className="rounded-lg border border-border-color/70 bg-secondary-surface/40 p-3">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-secondary">Khách vãng lai truy cập</p>
+              <p className="mt-1 text-xl font-bold">{formatNumber(analytics?.unique_guests)}</p>
+              <DeltaBadge
+                value={comparison?.unique_guests_delta ?? null}
+                current={comparison?.current.unique_guests}
+                previous={comparison?.previous.unique_guests}
+              />
+            </div>
+            <div className="rounded-lg border border-border-color/70 bg-secondary-surface/40 p-3">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-secondary">Tổng người truy cập</p>
               <p className="mt-1 text-xl font-bold">{formatNumber(analytics?.unique_visitors)}</p>
               <DeltaBadge
                 value={comparison?.unique_visitors_delta ?? null}
@@ -833,22 +927,31 @@ export default function OverviewPage() {
           </div>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-2 text-xs text-text-secondary">
-              <span className="rounded-full bg-secondary-surface px-2.5 py-1">Người dùng đăng nhập: <strong>{formatNumber(kpis?.active_users)}</strong></span>
-              <span className="rounded-full bg-secondary-surface px-2.5 py-1">Khách đang hoạt động: <strong>{formatNumber(kpis?.active_guests)}</strong></span>
-              {/* <span className="rounded-full bg-secondary-surface px-2.5 py-1">Lượt truy cập hôm nay: <strong>{formatNumber(kpis?.visits_today)}</strong></span> */}
+              <span className="rounded-full bg-secondary-surface px-2.5 py-1">Người dùng đang hoạt động: <strong>{formatNumber(kpis?.active_users)}</strong></span>
+              <span className="rounded-full bg-secondary-surface px-2.5 py-1">Khách vãng lai đang hoạt động: <strong>{formatNumber(kpis?.active_guests)}</strong></span>
             </div>
-            <label className="flex items-center gap-2 text-xs font-semibold text-text-secondary">
-              Hiển thị
-              <select value={trafficView} onChange={(event) => setTrafficView(event.target.value as typeof trafficView)} className="rounded-md border border-border-color bg-card-surface px-2 py-1.5 text-xs font-semibold text-text-primary">
-                <option value="both">Câu hỏi + lượt truy cập</option>
-                <option value="questions">Câu hỏi</option>
-                <option value="visits">Lượt truy cập</option>
-                <option value="visitors">Khách truy cập</option>
-              </select>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-text-secondary">
+                Hiển thị
+                <select value={trafficView} onChange={(event) => setTrafficView(event.target.value as TrafficMetric)} className="rounded-md border border-border-color bg-card-surface px-2 py-1.5 text-xs font-semibold text-text-primary">
+                  <option value="both">Tổng hợp</option>
+                  <option value="questions">Câu hỏi</option>
+                  <option value="visits">Lượt truy cập</option>
+                  <option value="visitors">Người truy cập</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-text-secondary">
+                Đối tượng
+                <select value={trafficAudience} onChange={(event) => setTrafficAudience(event.target.value as TrafficAudience)} className="rounded-md border border-border-color bg-card-surface px-2 py-1.5 text-xs font-semibold text-text-primary">
+                  <option value="all">Tất cả</option>
+                  <option value="users">Người dùng</option>
+                  <option value="guests">Khách vãng lai</option>
+                </select>
+              </label>
+            </div>
           </div>
           <Panel title="Lưu lượng hoạt động theo thời gian" description="Số lượng câu hỏi, lượt truy cập và người truy cập theo từng khoảng thời gian.">
-            {series.length ? <DashboardChart option={trafficOption} height={300} label="Biểu đồ lưu lượng câu hỏi, lượt truy cập và khách truy cập" /> : <EmptyState>Chưa có dữ liệu trong cửa sổ này.</EmptyState>}
+            {series.length ? <DashboardChart option={trafficOption} height={300} label="Biểu đồ lưu lượng câu hỏi, lượt truy cập và người truy cập" /> : <EmptyState>Chưa có dữ liệu trong cửa sổ này.</EmptyState>}
           </Panel>
           <div className="mt-3 grid gap-3 lg:grid-cols-[1.35fr_0.65fr]">
             <Panel title="Thủ tục được tra cứu nhiều nhất" description="Các thủ tục hành chính được người dùng quan tâm nhiều nhất trong kỳ.">
@@ -883,7 +986,9 @@ export default function OverviewPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    <CompareRow label="Người truy cập" current={comparison?.current.unique_visitors ?? null} previous={comparison?.previous.unique_visitors ?? null} delta={comparison?.unique_visitors_delta ?? null} />
+                    <CompareRow label="Người dùng truy cập" current={comparison?.current.unique_users ?? null} previous={comparison?.previous.unique_users ?? null} delta={comparison?.unique_users_delta ?? null} />
+                    <CompareRow label="Khách vãng lai truy cập" current={comparison?.current.unique_guests ?? null} previous={comparison?.previous.unique_guests ?? null} delta={comparison?.unique_guests_delta ?? null} />
+                    <CompareRow label="Tổng người truy cập" current={comparison?.current.unique_visitors ?? null} previous={comparison?.previous.unique_visitors ?? null} delta={comparison?.unique_visitors_delta ?? null} />
                     <CompareRow label="Lượt truy cập" current={comparison?.current.visits ?? null} previous={comparison?.previous.visits ?? null} delta={comparison?.visits_delta ?? null} />
                     <CompareRow label="Số câu hỏi" current={comparison?.current.questions ?? null} previous={comparison?.previous.questions ?? null} delta={comparison?.questions_delta ?? null} />
                     <CompareRow label="Phiên hội thoại" current={comparison?.current.sessions ?? null} previous={comparison?.previous.sessions ?? null} delta={comparison?.sessions_delta ?? null} />

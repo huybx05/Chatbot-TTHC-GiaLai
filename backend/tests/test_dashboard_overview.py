@@ -47,6 +47,14 @@ def _metrics() -> dict:
     }
 
 
+def test_invalidate_dashboard_caches_clears_both_caches() -> None:
+    dashboard_service._CACHE["__test__"] = (float("inf"), object())
+    dashboard_service._ANALYTICS_CACHE["__test__"] = (float("inf"), object())
+    dashboard_service.invalidate_dashboard_caches()
+    assert dashboard_service._CACHE == {}
+    assert dashboard_service._ANALYTICS_CACHE == {}
+
+
 def test_overview_no_data_returns_null_not_zero() -> None:
     now = datetime.now(UTC)
     result = dashboard_service.build_response(
@@ -182,6 +190,63 @@ def test_analytics_builds_series_and_cost() -> None:
     assert result.sources[0].source == "graph"
     assert result.cost_series[0].cost_usd == 1.5
     assert result.cost_by_stage[0].calls == 2
+
+
+def test_analytics_splits_users_and_guests() -> None:
+    now = datetime.now(UTC)
+    result = dashboard_service.build_analytics(
+        range_key="24h",
+        start=now,
+        end=now,
+        metrics={
+            "bucket_unit": "hour",
+            "series": [],
+            "questions": [
+                {"bucket": now, "value": 30, "users": 18, "guests": 12}
+            ],
+            "visits": [
+                {"bucket": now, "value": 20, "users": 12, "guests": 8}
+            ],
+            "unique_visitors": [
+                {"bucket": now, "value": 10, "users": 6, "guests": 4}
+            ],
+            "current": {
+                "unique_visitors": 10,
+                "unique_users": 6,
+                "unique_guests": 4,
+                "visits": 20,
+                "visits_users": 12,
+                "visits_guests": 8,
+                "questions": 30,
+                "questions_users": 18,
+                "questions_guests": 12,
+                "sessions": 6,
+            },
+            "previous": {
+                "unique_visitors": 5,
+                "unique_users": 3,
+                "unique_guests": 2,
+                "visits": 10,
+                "visits_users": 6,
+                "visits_guests": 4,
+                "questions": 15,
+                "questions_users": 9,
+                "questions_guests": 6,
+                "sessions": 3,
+            },
+        },
+    )
+    point = result.series[0]
+    assert point.questions_users == 18
+    assert point.questions_guests == 12
+    assert point.visits_users == 12
+    assert point.visits_guests == 8
+    assert point.unique_users == 6
+    assert point.unique_guests == 4
+    assert result.unique_users == 6
+    assert result.unique_guests == 4
+    assert result.comparison.unique_users_delta == 100.0
+    assert result.comparison.unique_guests_delta == 100.0
 
 
 def test_analytics_builds_comparison_and_ttft() -> None:

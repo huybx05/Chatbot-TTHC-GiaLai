@@ -769,8 +769,14 @@ export type AdminDashboardAnalytics = {
   series: Array<{
     bucket: string;
     questions: number;
+    questions_users: number;
+    questions_guests: number;
     visits: number;
+    visits_users: number;
+    visits_guests: number;
     unique_visitors: number;
+    unique_users: number;
+    unique_guests: number;
     answered: number;
     total: number;
     p50_latency_ms: number | null;
@@ -779,6 +785,12 @@ export type AdminDashboardAnalytics = {
     ttft_p95_ms: number | null;
   }>;
   unique_visitors: number;
+  unique_users: number;
+  unique_guests: number;
+  visits_users: number;
+  visits_guests: number;
+  questions_users: number;
+  questions_guests: number;
   questions_per_session: number | null;
   ttft_p50_ms: number | null;
   ttft_p95_ms: number | null;
@@ -794,8 +806,14 @@ export type AdminDashboardAnalytics = {
   comparison: {
     current: {
       unique_visitors: number;
+      unique_users: number;
+      unique_guests: number;
       visits: number;
+      visits_users: number;
+      visits_guests: number;
       questions: number;
+      questions_users: number;
+      questions_guests: number;
       sessions: number;
       assistant_total: number;
       answered: number;
@@ -807,8 +825,14 @@ export type AdminDashboardAnalytics = {
     };
     previous: {
       unique_visitors: number;
+      unique_users: number;
+      unique_guests: number;
       visits: number;
+      visits_users: number;
+      visits_guests: number;
       questions: number;
+      questions_users: number;
+      questions_guests: number;
       sessions: number;
       assistant_total: number;
       answered: number;
@@ -819,6 +843,8 @@ export type AdminDashboardAnalytics = {
       cost_usd: number;
     };
     unique_visitors_delta: number | null;
+    unique_users_delta: number | null;
+    unique_guests_delta: number | null;
     visits_delta: number | null;
     questions_delta: number | null;
     sessions_delta: number | null;
