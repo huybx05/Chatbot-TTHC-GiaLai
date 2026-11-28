@@ -86,14 +86,14 @@ def from_groundings(
             continue
         for alt in alternatives:
             ma = str(alt.get("code") or "")
-            ten = str(alt.get("name") or "")
-            if not ma and not ten:
+            name = str(alt.get("name") or "")
+            if not ma and not name:
                 continue
             ra.append(
                 DiscoveryCandidate(
                     kind=str(getattr(item, "type", "") or "procedure"),
-                    value=ma or ten,
-                    label=ten,
+                    value=ma or name,
+                    label=name,
                     score=float(alt.get("score") or 0.0),
                     reason=f"alternative:{getattr(item, 'method', '')}",
                     source="grounding",

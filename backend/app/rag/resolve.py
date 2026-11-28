@@ -49,8 +49,8 @@ logger = logging.getLogger(__name__)
 #: một phiên demo dài mà không phình bộ nhớ. Vượt thì bỏ mục cũ nhất.
 VECTOR_CACHE_MAX = 256
 
-_kho_vector: dict[str, list[float]] = {}
-_thu_tu: list[str] = []
+_vector_store: dict[str, list[float]] = {}
+_vector_order: list[str] = []
 
 
 def vector_hash(vector: list[float]) -> str:
@@ -62,34 +62,34 @@ def vector_hash(vector: list[float]) -> str:
     """
     if not vector:
         return ""
-    goi = struct.pack(f"{len(vector)}f", *vector)
-    return hashlib.sha256(goi).hexdigest()[:16]
+    packed = struct.pack(f"{len(vector)}f", *vector)
+    return hashlib.sha256(packed).hexdigest()[:16]
 
 
-def get_vector(dau_vet: str) -> list[float] | None:
+def get_vector(trace: str) -> list[float] | None:
     """Lấy lại vector theo dấu vết. ``None`` = không còn trong kho (hoặc chưa từng có)."""
-    return _kho_vector.get(dau_vet)
+    return _vector_store.get(trace)
 
 
 def remember_vector(vector: list[float]) -> str:
     """Cất vector vào kho và trả dấu vết của nó."""
-    dau_vet = vector_hash(vector)
-    if not dau_vet:
+    trace = vector_hash(vector)
+    if not trace:
         return ""
-    if dau_vet in _kho_vector:
-        return dau_vet
-    _kho_vector[dau_vet] = list(vector)
-    _thu_tu.append(dau_vet)
-    while len(_thu_tu) > VECTOR_CACHE_MAX:
-        cu = _thu_tu.pop(0)
-        _kho_vector.pop(cu, None)
-    return dau_vet
+    if trace in _vector_store:
+        return trace
+    _vector_store[trace] = list(vector)
+    _vector_order.append(trace)
+    while len(_vector_order) > VECTOR_CACHE_MAX:
+        oldest = _vector_order.pop(0)
+        _vector_store.pop(oldest, None)
+    return trace
 
 
 def reset_vector_cache() -> None:
     """Xoá kho vector. Dùng cho bài kiểm và khi cần đo lại từ đầu."""
-    _kho_vector.clear()
-    _thu_tu.clear()
+    _vector_store.clear()
+    _vector_order.clear()
 
 
 @dataclass(slots=True)
@@ -122,7 +122,7 @@ class Resolution:
     #: trước đó. Hệ thống không có bộ nhớ hội thoại, nên không có tiền ngữ nào để hiểu — phải
     #: hỏi lại, và **không** được định danh bừa theo tên.
     needs_antecedent: bool = False
-    #: Mã thủ tục **cuối cùng** dùng để neo — gộp mã nêu trực tiếp và mã tìm theo tên.
+    #: Mã thủ tục **oldestối cùng** dùng để neo — gộp mã nêu trực tiếp và mã tìm theo tên.
     ma: str = ""
     #: Tên hiển thị của thủ tục đã neo (nếu biết).
     ten: str = ""
@@ -131,7 +131,7 @@ class Resolution:
     ms: int = 0
 
     @property
-    def co_dinh_danh(self) -> bool:
+    def has_resolution(self) -> bool:
         """Đã biết câu này nói về thủ tục nào chưa."""
         return bool(self.ma)
 
@@ -159,8 +159,8 @@ class Resolution:
                 "confidence": float(self.procedure.confidence),
                 "ambiguous": bool(self.procedure.ambiguous),
                 "alternatives": [
-                    {"code": ma, "name": ten, "score": float(diem)}
-                    for ma, ten, diem in self.procedure.alternatives
+                    {"code": code, "name": name, "score": float(score)}
+                    for code, name, score in self.procedure.alternatives
                 ],
                 "note": self.procedure.note or "",
             },
@@ -192,30 +192,30 @@ async def resolve(
 
         neo (0 token) → [nếu chưa neo] nhúng một lần → kho đệm → định danh tên (dùng lại)
     """
-    bat_dau = time.perf_counter()
-    kq = Resolution(question=question)
+    started_at = time.perf_counter()
+    result = Resolution(question=question)
 
     # ① mã thủ tục — regex + PostgreSQL
     try:
-        tra_ma = await fact_lookup.resolve_codes(question)
-        kq.codes = list(tra_ma.matched)
-        kq.asked_codes = list(tra_ma.asked)
-        if tra_ma.not_found:
-            kq.notes.append("mã không tồn tại: " + ", ".join(tra_ma.not_found))
+        code_lookup = await fact_lookup.resolve_codes(question)
+        result.codes = list(code_lookup.matched)
+        result.asked_codes = list(code_lookup.asked)
+        if code_lookup.not_found:
+            result.notes.append("mã không tồn tại: " + ", ".join(code_lookup.not_found))
     except Exception as exc:  # noqa: BLE001 — định danh hỏng không được làm sập lượt
         logger.warning("Định danh mã lỗi: %s", exc)
-        kq.notes.append(f"định danh mã lỗi: {str(exc)[:120]}")
+        result.notes.append(f"định danh mã lỗi: {str(exc)[:120]}")
 
     # ② + ③ văn bản và thực thể đóng — chỉ đọc RAM, không tốn token
     try:
-        tu_dien = await graph_query.vocabulary()
-        kq.documents = _documents(question, tu_dien)
-        kq.entity, kq.entity_ambiguous = _entity(question, tu_dien)
-        if kq.entity_ambiguous:
-            kq.notes.append("nhiều thực thể cùng khớp — cần hỏi lại")
+        vocabulary = await graph_query.vocabulary()
+        result.documents = _documents(question, vocabulary)
+        result.entity, result.entity_ambiguous = _entity(question, vocabulary)
+        if result.entity_ambiguous:
+            result.notes.append("nhiều thực thể cùng khớp — cần hỏi lại")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Khớp văn bản/thực thể lỗi: %s", exc)
-        kq.notes.append(f"khớp văn bản/thực thể lỗi: {str(exc)[:120]}")
+        result.notes.append(f"khớp văn bản/thực thể lỗi: {str(exc)[:120]}")
 
     # ④ tên thủ tục — chỉ chạy khi **chưa đủ neo**, và chỉ nhúng một lần
     #
@@ -233,43 +233,43 @@ async def resolve(
         # Dừng trước bước định danh tên. Vector đi kèm (nếu có) vẫn được cất để tầng sau
         # dùng lại — chặng này chỉ **không chủ động** nhúng thêm.
         if vector:
-            kq.dau_vet_vector = remember_vector(vector)
-            kq.embedding_used = True
-        kq.ma = kq.codes[0] if kq.codes else ""
-        kq.ms = int((time.perf_counter() - bat_dau) * 1000)
-        return kq
+            result.dau_vet_vector = remember_vector(vector)
+            result.embedding_used = True
+        result.ma = result.codes[0] if result.codes else ""
+        result.ms = int((time.perf_counter() - started_at) * 1000)
+        return result
 
     lazy = resolver.LazyQuestionVector(question)
 
     # Định danh tên **trước**, rồi mới xét tiền ngữ: tiền ngữ của "thủ tục này" có thể là một
     # cách gọi khác ("giấy xác nhận độc thân"), nên chỉ bộ định danh mới biết có hay không.
     # Xét trước như bản cũ là so tên tuyệt đối — và đã trượt đúng câu đó.
-    vi_tri = graph_query.demonstrative_position(question)
-    co_dai_tu = vi_tri >= 0
+    position = graph_query.demonstrative_position(question)
+    has_demonstrative = position >= 0
     # Đại từ ở đầu câu: phía trước **không có gì** để trỏ vào. Đây là sự thật về câu, nên
     # không cần — và không được — định danh theo tên: làm vậy chính là đoán.
-    thieu_han = co_dai_tu and vi_tri <= TIEN_NGU_TOI_THIEU
+    missing_antecedent = has_demonstrative and position <= MIN_ANTECEDENT_DISTANCE
 
-    if not thieu_han and _can_dinh_danh_ten(question, kq):
+    if not missing_antecedent and _needs_name_resolution(question, result):
         try:
             if vector:
                 # Vector đã có (tầng kho đệm vừa tra bằng nó) → dùng lại, không nhúng lại.
-                kq.procedure = await resolver.resolve_procedure(
-                    question, codes=None, get_vector=_vector_san(vector)
+                result.procedure = await resolver.resolve_procedure(
+                    question, codes=None, get_vector=_provided_vector(vector)
                 )
             else:
-                kq.procedure = await resolver.resolve_procedure(
+                result.procedure = await resolver.resolve_procedure(
                     question, codes=None, get_vector=lazy.get
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Định danh tên thủ tục lỗi: %s", exc)
-            kq.notes.append(f"định danh tên lỗi: {str(exc)[:120]}")
-    elif kq.codes:
-        kq.procedure = resolver.ProcedureResolution(
-            code=kq.codes[0], method="code", confidence=1.0, note="mã nêu trực tiếp"
+            result.notes.append(f"định danh tên lỗi: {str(exc)[:120]}")
+    elif result.codes:
+        result.procedure = resolver.ProcedureResolution(
+            code=result.codes[0], method="code", confidence=1.0, note="mã nêu trực tiếp"
         )
     else:
-        kq.procedure = resolver.ProcedureResolution(
+        result.procedure = resolver.ProcedureResolution(
             note="đã đủ neo (văn bản/thực thể) — không cần định danh theo tên"
         )
 
@@ -278,58 +278,58 @@ async def resolve(
     # Hai điều kiện, cả hai đều là **sự thật về câu**, không phải đoán nghĩa:
     #   * đại từ nằm ở đầu câu → phía trước **không có gì** để trỏ vào;
     #   * hoặc không định danh được thủ tục nào → không có gì để hiểu đại từ.
-    kq.needs_antecedent = thieu_han or (
-        co_dai_tu and not kq.codes and not kq.procedure.code
+    result.needs_antecedent = missing_antecedent or (
+        has_demonstrative and not result.codes and not result.procedure.code
     )
-    if kq.needs_antecedent:
+    if result.needs_antecedent:
         # Đại từ chỉ định mà **không** định danh được thủ tục nào: hệ thống không có bộ nhớ hội
         # thoại nên "thủ tục này" không trỏ vào đâu được. Đo được: câu *"Thủ tục này cần những
         # giấy tờ nào?"* từng bị gán cho thủ tục hôn nhân và trả 51 đoạn văn về hôn nhân.
-        kq.procedure = resolver.ProcedureResolution(
+        result.procedure = resolver.ProcedureResolution(
             note="câu có đại từ chỉ định nhưng không nêu thủ tục nào trước đó"
         )
 
     if lazy.used:
         try:
-            vec_moi = await lazy.get()
-            kq.dau_vet_vector = remember_vector(vec_moi)
-            kq.embedding_used = True
+            new_vector = await lazy.get()
+            result.dau_vet_vector = remember_vector(new_vector)
+            result.embedding_used = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("Không cất được vector: %s", exc)
-            kq.notes.append(f"không cất được vector: {str(exc)[:120]}")
+            result.notes.append(f"không cất được vector: {str(exc)[:120]}")
     elif vector:
         # Câu này không tự nhúng nhưng được truyền vector vào → vẫn phải cất để nhánh sau
         # (tìm kiếm lai) dùng lại, và vẫn phải ghi cờ "đã nhúng" cho số đo.
-        kq.dau_vet_vector = remember_vector(vector)
-        kq.embedding_used = True
+        result.dau_vet_vector = remember_vector(vector)
+        result.embedding_used = True
 
     # Mã dùng để neo: mã nêu trực tiếp thắng mã tìm theo tên (chắc chắn hơn).
-    kq.ma = kq.codes[0] if kq.codes else (kq.procedure.code or "")
+    result.ma = result.codes[0] if result.codes else (result.procedure.code or "")
 
     #: Tên hiển thị chỉ có khi thủ tục được tìm theo tên; mã nêu trực tiếp thì tên do các
     #: nhánh tự lấy từ dữ liệu của chúng (bộ định danh không truy vấn thêm để lấy tên).
-    kq.ten = kq.procedure.name or ""
+    result.ten = result.procedure.name or ""
 
-    kq.ms = int((time.perf_counter() - bat_dau) * 1000)
-    return kq
+    result.ms = int((time.perf_counter() - started_at) * 1000)
+    return result
 
 
-def _vector_san(vector: list[float]):
+def _provided_vector(vector: list[float]):
     """Hàm lấy vector **đã có sẵn** — dùng thay cho việc nhúng lại.
 
     Trả một hàm không tham số để khớp đúng khuôn mà bước định danh tên cần.
     """
 
-    async def lay() -> list[float]:
+    async def get() -> list[float]:
         return vector
 
-    return lay
+    return get
 
 
 #: Số từ đầu câu mà nếu đại từ chỉ định rơi vào đó thì **chắc chắn** không có tiền ngữ: câu
 #: *"Thủ tục này cần gì?"* — đại từ ở vị trí 0. Còn *"Tôi muốn làm thủ tục cấp giấy khai sinh.
 #: Thủ tục này cần gì?"* — đại từ ở vị trí ~8, và phía trước có tên thủ tục.
-TIEN_NGU_TOI_THIEU = 4
+MIN_ANTECEDENT_DISTANCE = 4
 
 
 def needs_no_anchor(question: str) -> bool:
@@ -339,10 +339,10 @@ def needs_no_anchor(question: str) -> bool:
     tục nhất"* trả lời được bằng đồ thị mà không cần biết nó nói về thủ tục nào, nên nhúng
     chỉ tốn ~140 ms. Cũng vì thế mà không cần tra kho đệm cho loại câu này.
     """
-    return _intent_khong_can_neo(question)
+    return _intent_without_anchor(question)
 
 
-def _can_dinh_danh_ten(question: str, kq: Resolution) -> bool:
+def _needs_name_resolution(question: str, result: Resolution) -> bool:
     """Có cần định danh thủ tục **theo tên** (tức là có cần nhúng) hay không.
 
     Đây là chỗ quyết định chi phí của cả lượt, nên luật phải rõ:
@@ -356,17 +356,17 @@ def _can_dinh_danh_ten(question: str, kq: Resolution) -> bool:
     * còn lại (không neo gì) → phải định danh, kể cả khi kết quả là "không xác định được",
       vì đó cũng là thông tin cần cho bước hỏi lại.
     """
-    if kq.codes:
+    if result.codes:
         return False
-    if kq.entity_ambiguous:
+    if result.entity_ambiguous:
         return False
     if any(graph_query.has_phrase(question, x) for x in graph_query.DEMONSTRATIVES):
         return True
-    if _intent_khong_can_neo(question):
+    if _intent_without_anchor(question):
         return False
-    if kq.documents:
+    if result.documents:
         return False
-    if kq.entity:
+    if result.entity:
         # Có thực thể **chưa chắc** là đã đủ: thực thể chỉ trả lời được khi đồ thị có hình dạng
         # dùng chính nó (liệt kê theo cơ quan / cấp / lĩnh vực). Với câu hỏi nội dung ("phí bao
         # nhiêu", "mấy ngày"), tên lĩnh vực chỉ là manh mối — vẫn phải biết đó là thủ tục nào.
@@ -374,11 +374,11 @@ def _can_dinh_danh_ten(question: str, kq: Resolution) -> bool:
         # Đo được: *"quán cơm … xin giấy chứng nhận an toàn thực phẩm hết bao nhiêu tiền phí"*
         # khớp lĩnh vực "An toàn thực phẩm" nên **bỏ qua** định danh tên, rồi router kết luận
         # "không có thủ tục" — trong khi 1.013855 có trong dữ liệu.
-        return not do_thi_tra_loi_duoc_bang_thuc_the(question, kq.entity)
+        return not graph_can_answer_by_entity(question, result.entity)
     return True
 
 
-def do_thi_tra_loi_duoc_bang_thuc_the(question: str, entity: dict[str, str] | None) -> bool:
+def graph_can_answer_by_entity(question: str, entity: dict[str, str] | None) -> bool:
     """Đồ thị có hình dạng trả lời được **chỉ bằng thực thể** đã khớp hay không.
 
     Dùng ở hai chỗ, phải cùng một câu trả lời: quyết định *có cần định danh tên không* và quyết
@@ -403,7 +403,7 @@ def do_thi_tra_loi_duoc_bang_thuc_the(question: str, entity: dict[str, str] | No
     return spec is not None
 
 
-def _intent_khong_can_neo(question: str) -> bool:
+def _intent_without_anchor(question: str) -> bool:
     """Câu hỏi thuộc loại **không cần neo** nào để trả lời hay không.
 
     Đo được ba câu bị nhúng thừa vì không có mã, không có văn bản, không có thực thể:
@@ -426,27 +426,29 @@ def _intent_khong_can_neo(question: str) -> bool:
     return spec is not None and not spec.needs
 
 
-def _documents(question: str, tu_dien: graph_query.Vocabulary) -> list[str]:
+def _documents(question: str, vocabulary: graph_query.Vocabulary) -> list[str]:
     """Mã văn bản pháp lý khớp được.
 
     Mơ hồ thì trả **danh sách ứng viên** thay vì chọn bừa: bước sau cần biết "có nhiều văn
     bản cùng khớp" để hỏi lại, và danh sách chính là nội dung câu hỏi lại đó.
     """
-    khop = graph_query.match_documents(question, tu_dien)
-    if khop.unique is not None:
-        return [khop.unique.key]
-    if khop.candidates:
-        return [m.key for m in khop.candidates[:5]]
+    match = graph_query.match_documents(question, vocabulary)
+    if match.unique is not None:
+        return [match.unique.key]
+    if match.candidates:
+        return [m.key for m in match.candidates[:5]]
     return []
 
 
-def _entity(question: str, tu_dien: graph_query.Vocabulary) -> tuple[dict[str, str] | None, bool]:
+def _entity(
+    question: str, vocabulary: graph_query.Vocabulary
+) -> tuple[dict[str, str] | None, bool]:
     """Thực thể đóng khớp được và cờ mơ hồ.
 
     Trả cả cờ mơ hồ thay vì gọi lại bước khớp lần nữa: khớp hai lần là hai cơ hội để hai
     kết quả khác nhau, và tốn thêm một lượt duyệt từ điển mỗi câu.
     """
-    thuc_the, mo_ho = graph_query.match_entities(question, tu_dien)
-    if thuc_the is None:
-        return None, bool(mo_ho)
-    return {"kind": thuc_the.kind, "value": thuc_the.value, "label": thuc_the.label}, False
+    entity, ambiguous = graph_query.match_entities(question, vocabulary)
+    if entity is None:
+        return None, bool(ambiguous)
+    return {"kind": entity.kind, "value": entity.value, "label": entity.label}, False

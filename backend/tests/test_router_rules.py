@@ -218,7 +218,7 @@ def test_moi_quyet_dinh_deu_co_ly_do_va_nhanh_hop_le() -> None:
         d = decide(r)
         assert d.branch in hop_le, d.branch
         assert d.reason.strip(), "không có quyết định nào được phép im lặng"
-        assert d.can_chay == bool(d.branch)
+        assert d.should_run == bool(d.branch)
 
 
 def test_hoi_lai_thi_khong_kem_nhanh() -> None:

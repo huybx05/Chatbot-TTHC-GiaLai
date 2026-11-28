@@ -10,7 +10,7 @@ import {
   type WorkflowEvidence,
 } from "../../api/admin";
 import { ApiError } from "../../api/http";
-import { KetQuaHaiBen, NguCanhBangChung, type MucNguCanh, type NguonTraLoi } from "./AnswerSplit.tsx";
+import { TwoSideResult, EvidenceContext, type ContextItem, type AnswerSource } from "./AnswerSplit.tsx";
 import { Badge, Card, Icon, PageHeader } from "./shared.tsx";
 
 /**
@@ -19,7 +19,7 @@ import { Badge, Card, Icon, PageHeader } from "./shared.tsx";
  * Giao diện không hiện mã kỹ thuật (`fact_lookup`, `empty`) cho người đọc báo cáo; nhưng khi
  * mã lạ xuất hiện thì hiện nguyên mã — thà lộ mã lạ còn hơn hiện một nhãn sai.
  */
-const NHAN_NHANH: Record<string, string> = {
+const BRANCH_LABELS: Record<string, string> = {
   fact_lookup: "PostgreSQL",
   graph: "Neo4j",
   hybrid: "Hybrid",
@@ -27,7 +27,7 @@ const NHAN_NHANH: Record<string, string> = {
   "": "Không có nguồn truy xuất",
 };
 
-const NHAN_KET_CUC: Record<string, string> = {
+const OUTCOME_LABELS: Record<string, string> = {
   answered: "Có evidence",
   clarify: "Cần hỏi lại",
   need_identity: "Cần biết thủ tục",
@@ -131,14 +131,14 @@ const MODES: Array<{
  * Ưu tiên **nguồn đã trích**: đó mới là căn cứ thật của câu trả lời. Chưa sinh được câu trả lời
  * thì lùi về bằng chứng đã tìm, để khung bên trái vẫn nói được "sẽ dùng gì".
  */
-function nguonTrichDan(wf: WorkflowAskResponse): NguonTraLoi[] {
-  const daTrich = (wf.citations ?? [])
+function citationSource(wf: WorkflowAskResponse): AnswerSource[] {
+  const hasExtracted = (wf.citations ?? [])
     .filter((trich) => trich.procedure_code || trich.document_code)
     .map((trich) => ({
       nhan: trich.procedure_code || trich.document_code,
       url: trich.detail_url || undefined,
     }));
-  if (daTrich.length) return daTrich;
+  if (hasExtracted.length) return hasExtracted;
 
   return (wf.evidence ?? []).slice(0, 6).map((muc) => ({
     nhan: muc.procedure_code || muc.title || muc.kind,
@@ -147,29 +147,29 @@ function nguonTrichDan(wf: WorkflowAskResponse): NguonTraLoi[] {
 }
 
 /** Nhãn nguồn cho khung câu trả lời ở sáu chế độ truy xuất. */
-function nguonTuUngVien(result: RetrievalTestResponse): NguonTraLoi[] {
-  const daTrich = (result.citations ?? [])
+function candidateSource(result: RetrievalTestResponse): AnswerSource[] {
+  const hasExtracted = (result.citations ?? [])
     .filter((trich) => trich.procedure_code || trich.document_code)
     .map((trich) => ({
       nhan: trich.procedure_code || trich.document_code,
       url: trich.detail_url || undefined,
     }));
-  if (daTrich.length) return daTrich;
+  if (hasExtracted.length) return hasExtracted;
 
-  const daCo = new Set<string>();
-  const ra: NguonTraLoi[] = [];
-  for (const ung_vien of result.candidates ?? []) {
-    const ma = ung_vien.procedure_code;
-    if (!ma || daCo.has(ma)) continue;
-    daCo.add(ma);
-    ra.push({ nhan: ma, url: ung_vien.detail_url || undefined });
+  const hasValue = new Set<string>();
+  const ra: AnswerSource[] = [];
+  for (const candidates of result.candidates ?? []) {
+    const ma = candidates.procedure_code;
+    if (!ma || hasValue.has(ma)) continue;
+    hasValue.add(ma);
+    ra.push({ nhan: ma, url: candidates.detail_url || undefined });
     if (ra.length === 6) break;
   }
   return ra;
 }
 
 /** Đổi bằng chứng của luồng sang kiểu hiển thị ngữ cảnh. */
-function mucNguCanh(danhSach: WorkflowEvidence[] | undefined, toiDa = 50): MucNguCanh[] {
+function contextItem(danhSach: WorkflowEvidence[] | undefined, toiDa = 50): ContextItem[] {
   return (danhSach ?? []).slice(0, toiDa).map((muc) => ({
     kind: muc.kind,
     title: muc.title || muc.section_type || "(không tiêu đề)",
@@ -191,7 +191,7 @@ function mucNguCanh(danhSach: WorkflowEvidence[] | undefined, toiDa = 50): MucNg
  * biết là **dữ liệu này lấy từ đâu** — `PostgreSQL`, `Neo4j` — để đồng nhất với nhãn nhánh của
  * Luồng chính. Hai câu trả lời khác nhau cho hai câu hỏi khác nhau, nên hai bảng nhãn riêng.
  */
-const NGUON_CUA_MODE: Record<PlaygroundMode, string> = {
+const SOURCE_BY_MODE: Record<PlaygroundMode, string> = {
   workflow: "Luồng tự động",
   keyword: "Từ khóa",
   vector: "Vector",
@@ -258,10 +258,10 @@ const SECTION_LABELS: Record<string, string> = {
 };
 
 /** Đổi candidate của một chế độ truy xuất sang kiểu hiển thị ngữ cảnh. */
-function mucTuUngVien(
+function candidateItem(
   danhSach: RetrievalCandidate[] | undefined,
   hienThuHang = false,
-): MucNguCanh[] {
+): ContextItem[] {
   return (danhSach ?? []).map((candidate) => ({
     kind: "chunk",
     // Loại thông tin đọc được: FAQ có `intent`, chunk có `section_type` — tra cả hai.
@@ -351,7 +351,7 @@ export default function RagPlaygroundPage() {
    *
    * Không xoá khi đang gõ câu hỏi: xoá giữa lúc gõ sẽ nhấp nháy khó chịu.
    */
-  function resetKetQua() {
+  function resetResult() {
     setResult(null);
     setError("");
     // Đổi mode là đổi thứ đang được kiểm thử, nên kết quả luồng cũng không còn đúng chỗ.
@@ -361,7 +361,7 @@ export default function RagPlaygroundPage() {
   function handleModeChange(next: PlaygroundMode) {
     if (next === mode) return;
     setMode(next);
-    resetKetQua();
+    resetResult();
   }
 
   const selectedMode = MODES.find((item) => item.value === mode);
@@ -447,7 +447,7 @@ export default function RagPlaygroundPage() {
                     if (next !== topK) {
                       setTopK(next);
                       // Kết quả cũ ứng với Top K cũ; giữ lại là hiển thị sai số lượng.
-                      resetKetQua();
+                      resetResult();
                     }
                   }}
                   className="mt-2 h-11 w-full rounded-lg border border-border-color bg-white px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary-soft"
@@ -484,7 +484,7 @@ export default function RagPlaygroundPage() {
       </Card>
 
       {wfResult ? (
-        <KetQuaHaiBen
+        <TwoSideResult
           traLoi={wfResult.answer || null}
           ghiChuTraLoi={
             wfResult.answer_error
@@ -493,17 +493,17 @@ export default function RagPlaygroundPage() {
                 ? "Bật mô hình sinh câu trả lời để có câu trả lời cho người dân."
                 : undefined
           }
-          nguon={nguonTrichDan(wfResult)}
+          nguon={citationSource(wfResult)}
           tieuDeNguCanh="Ngữ cảnh cấp cho mô hình"
           huyHieuNguCanh={
             <>
-              <Badge tone="info">{NHAN_NHANH[wfResult.branch] ?? wfResult.branch}</Badge>
+              <Badge tone="info">{BRANCH_LABELS[wfResult.branch] ?? wfResult.branch}</Badge>
               <Badge tone={wfResult.outcome === "answered" ? "ok" : "warn"}>
-                {NHAN_KET_CUC[wfResult.outcome] ?? wfResult.outcome}
+                {OUTCOME_LABELS[wfResult.outcome] ?? wfResult.outcome}
               </Badge>
             </>
           }
-          noiDungNguCanh={<NguCanhBangChung items={mucNguCanh(wfResult.evidence)} dayDu />}
+          noiDungNguCanh={<EvidenceContext items={contextItem(wfResult.evidence)} dayDu />}
         />
       ) : null}
 
@@ -517,7 +517,7 @@ export default function RagPlaygroundPage() {
       ) : null}
 
       {result ? (
-        <KetQuaHaiBen
+        <TwoSideResult
           traLoi={result.answer || null}
           ghiChuTraLoi={
             result.answer_error
@@ -526,11 +526,11 @@ export default function RagPlaygroundPage() {
                 ? "Bật ô “Sinh câu trả lời từ context” rồi chạy lại để có câu trả lời."
                 : undefined
           }
-          nguon={nguonTuUngVien(result)}
+          nguon={candidateSource(result)}
           tieuDeNguCanh="Ngữ cảnh cấp cho mô hình"
           huyHieuNguCanh={
             <>
-              <Badge tone="info">{NGUON_CUA_MODE[result.mode]}</Badge>
+              <Badge tone="info">{SOURCE_BY_MODE[result.mode]}</Badge>
               <Badge
                 tone={
                   result.refused
@@ -551,9 +551,9 @@ export default function RagPlaygroundPage() {
             </>
           }
           noiDungNguCanh={
-            <NguCanhBangChung
-              items={mucTuUngVien(result.candidates, result.mode === "hybrid")}
-              loaiHienThi={NGUON_CUA_MODE[result.mode]}
+            <EvidenceContext
+              items={candidateItem(result.candidates, result.mode === "hybrid")}
+              loaiHienThi={SOURCE_BY_MODE[result.mode]}
               dayDu
             />
           }

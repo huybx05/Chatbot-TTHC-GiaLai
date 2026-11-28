@@ -41,7 +41,7 @@ def _patch(monkeypatch, theme: themes.Theme, rows: list[dict]) -> None:
         return rows, ""
 
     monkeypatch.setattr(theme_agreement.themes, "load", fake_load)
-    monkeypatch.setattr(theme_agreement.sections, "theo_khia_canh_checked", fake_sections)
+    monkeypatch.setattr(theme_agreement.sections, "by_facet_checked", fake_sections)
 
 
 def test_dong_thuan_thi_tra_loi_mot_lan(monkeypatch) -> None:

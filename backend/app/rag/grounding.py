@@ -518,9 +518,9 @@ async def ground_frame(
                 if item.status == "not_found":
                     # "Đơn đăng ký biến động…" là tên mẫu đơn, parser có thể gán nhầm
                     # document. Thử lại như tên thủ tục trước khi kết luận không tìm thấy.
-                    thu_lai = await _ground_procedure(index, text, resolution, memo)
-                    if thu_lai.status != "not_found":
-                        item = thu_lai
+                    retry = await _ground_procedure(index, text, resolution, memo)
+                    if retry.status != "not_found":
+                        item = retry
             elif mention_type in ENTITY_KIND:
                 item = _ground_entity(index, text, mention_type, await _vocabulary())
             else:

@@ -18,15 +18,15 @@ def test_sections_returns_error_when_db_fails(monkeypatch) -> None:
     def hong(codes, rows):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(sections, "_doc", hong)
-    rows, error = asyncio.run(sections.theo_khia_canh_checked(["1.001699"], ["fee"]))
+    monkeypatch.setattr(sections, "_read", hong)
+    rows, error = asyncio.run(sections.by_facet_checked(["1.001699"], ["fee"]))
     assert rows == []
     assert "connection refused" in error
 
 
 def test_sections_success_has_no_error(monkeypatch) -> None:
-    monkeypatch.setattr(sections, "_doc", lambda codes, rows: [{"section_type": "FEE"}])
-    rows, error = asyncio.run(sections.theo_khia_canh_checked(["1.001699"], ["fee"]))
+    monkeypatch.setattr(sections, "_read", lambda codes, rows: [{"section_type": "FEE"}])
+    rows, error = asyncio.run(sections.by_facet_checked(["1.001699"], ["fee"]))
     assert rows and error == ""
 
 

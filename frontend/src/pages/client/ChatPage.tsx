@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { login, logout, register, restoreSession, type AuthUser } from "../../api/auth";
-import { askChatStream, type StreamKetQua } from "../../api/chat";
+import { askChatStream, type StreamResult } from "../../api/chat";
 import { getFaqSuggestions } from "../../api/faq";
 import { ApiError } from "../../api/http";
 import { getOrCreateVisitorId, recordPageVisit } from "../../api/visits";
@@ -294,13 +294,13 @@ export default function ChatPage() {
    * Lựa chọn của câu hỏi lại gần nhất.
    *
    * Đây là thứ khác hẳn "câu trả lời": hệ thống **chưa** trả lời được vì tên thủ tục mơ hồ,
-   * và đưa ra 2–5 lựa chọn có thật. Vẽ thành nút để người dân bấm một cái, thay vì bắt họ gõ
+   * và đưa ra 2–5 lựa chọn có thật. Vẽ thành nút để người dân bấm một cái, replace vì bắt họ gõ
    * lại mã thủ tục.
    */
   const [pendingOptions, setPendingOptions] = useState<ClarifyOption[]>([]);
   /** Mốc cuối khung chat — chỉ dùng để đưa lượt hỏi mới vào vùng nhìn thấy. */
-  const cuoiTrang = useRef<HTMLDivElement>(null);
-  const cuonDenLuotMoi = useRef(false);
+  const endOfPage = useRef<HTMLDivElement>(null);
+  const scrollToLatest = useRef(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -314,9 +314,9 @@ export default function ChatPage() {
   const menuConversation = menu ? allConversations.find((item) => item.id === menu.id) : undefined;
 
   useEffect(() => {
-    if (!cuonDenLuotMoi.current) return;
-    cuonDenLuotMoi.current = false;
-    cuoiTrang.current?.scrollIntoView({ block: "end" });
+    if (!scrollToLatest.current) return;
+    scrollToLatest.current = false;
+    endOfPage.current?.scrollIntoView({ block: "end" });
   }, [messages]);
 
   useEffect(() => {
@@ -520,14 +520,14 @@ export default function ChatPage() {
 
   /** Thay một tin nhắn đã có (dùng cho khung trả lời đang chạy chữ). */
   const replaceMessage = (conversationId: string, message: ChatMessage) => {
-    const thay = (items: Conversation[]) =>
+    const replace = (items: Conversation[]) =>
       items.map((item) =>
         item.id === conversationId
           ? { ...item, messages: item.messages.map((m) => (m.id === message.id ? message : m)) }
           : item,
       );
-    setPinned(thay);
-    setRecent(thay);
+    setPinned(replace);
+    setRecent(replace);
     if (activeIdRef.current === conversationId) {
       // Nếu tin nhắn **chưa** có trong danh sách đang hiển thị thì thêm vào, không im lặng bỏ
       // qua. Đây đúng là lỗi đã xảy ra: khung trả lời được thêm vào danh sách hội thoại mà
@@ -577,7 +577,7 @@ export default function ChatPage() {
         : undefined;
 
     // Chỉ cuộn một lần khi gửi; các mẩu streaming sau đó không được chiếm quyền cuộn.
-    cuonDenLuotMoi.current = true;
+    scrollToLatest.current = true;
 
     const userMessage: ChatMessage = {
       id: `user-${crypto.randomUUID()}`,
@@ -636,7 +636,7 @@ export default function ChatPage() {
         };
 
     // Khung trả lời rỗng, được đổ chữ dần khi máy chủ phát từng mẩu.
-    const dangTraLoi: AssistantMessage = {
+    const isAnswering: AssistantMessage = {
       id: `assistant-${crypto.randomUUID()}`,
       role: "assistant",
       author: "Gia Lai Chatbot",
@@ -644,8 +644,8 @@ export default function ChatPage() {
       phase: "searching",
       blocks: [{ kind: "paragraph", text: "" }],
     };
-    appendToConversation(conversationId, dangTraLoi);
-    setMessages((previous) => [...previous, dangTraLoi]);
+    appendToConversation(conversationId, isAnswering);
+    setMessages((previous) => [...previous, isAnswering]);
 
     /**
      * Chữ hiện **chậm hơn** nhịp máy chủ phát.
@@ -654,67 +654,67 @@ export default function ChatPage() {
      * theo kịp. Ở đây giữ một hàng đợi rồi nhả 8 ký tự mỗi 35 ms (~230 ký tự/giây): chậm hơn
      * khoảng ba lần, đủ để đọc theo mà không thành chờ đợi.
      */
-    const NHIP_MS = 35;
-    const MOI_NHIP = 8;
-    let hangDoi = "";
-    let daHien = "";
-    let gom = "";
+    const BEAT_MS = 35;
+    const BEAT_INTERVAL = 8;
+    let queue = "";
+    let hasShown = "";
+    let accumulated = "";
 
     const ve = () => {
       replaceMessage(conversationId, {
-        ...dangTraLoi,
+        ...isAnswering,
         // Chữ đã chạy thì chính dòng chữ là dấu hiệu tiến độ — bỏ vòng xoay cho khỏi rối.
         phase: undefined,
-        blocks: [{ kind: "paragraph", text: daHien }],
+        blocks: [{ kind: "paragraph", text: hasShown }],
       });
     };
 
-    const dongHo = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       if (stopRequestedRef.current) {
-        hangDoi = "";
+        queue = "";
         return;
       }
-      if (!hangDoi) return;
-      daHien += hangDoi.slice(0, MOI_NHIP);
-      hangDoi = hangDoi.slice(MOI_NHIP);
+      if (!queue) return;
+      hasShown += queue.slice(0, BEAT_INTERVAL);
+      queue = queue.slice(BEAT_INTERVAL);
       ve();
-    }, NHIP_MS);
+    }, BEAT_MS);
 
     /** Chờ chữ hiện hết hàng đợi rồi mới chốt, để nguồn không hiện trước khi chữ viết xong. */
-    const doiHienHet = () =>
+    const toggleShowAll = () =>
       new Promise<void>((resolve) => {
-        const kiem = window.setInterval(() => {
-          if (!hangDoi || stopRequestedRef.current) {
-            window.clearInterval(kiem);
+        const check = window.setInterval(() => {
+          if (!queue || stopRequestedRef.current) {
+            window.clearInterval(check);
             resolve();
           }
-        }, NHIP_MS);
+        }, BEAT_MS);
       });
 
     try {
-      const ket_qua: StreamKetQua = await askChatStream(
+      const result: StreamResult = await askChatStream(
         requestPayload,
         {
           onDelta: (manh) => {
-            gom += manh;
-            hangDoi += manh;
+            accumulated += manh;
+            queue += manh;
           },
           onMeta: (meta) => {
             setPendingOptions([]);
             applySuggestions(meta.suggestions);
             // Truy xuất xong, mô hình bắt đầu viết: đổi nhãn để người dùng biết đang ở bước nào.
-            replaceMessage(conversationId, { ...dangTraLoi, phase: "answering" });
+            replaceMessage(conversationId, { ...isAnswering, phase: "answering" });
           },
           signal: controller.signal,
         },
       );
 
-      await doiHienHet();
+      await toggleShowAll();
 
       if (stopRequestedRef.current) {
-        const partial = (daHien + hangDoi).trim();
+        const partial = (hasShown + queue).trim();
         replaceMessage(conversationId, {
-          ...dangTraLoi,
+          ...isAnswering,
           phase: undefined,
           blocks: [
             {
@@ -727,30 +727,30 @@ export default function ChatPage() {
       }
 
       // Chốt lại bằng bản đầy đủ: có nguồn, có mã thủ tục, và chữ đã đồng bộ với `done`.
-      const cuoi: ChatResponse = {
-        answer: ket_qua.answer || gom,
-        citations: ket_qua.meta?.citations ?? [],
-        documents: ket_qua.meta?.documents ?? [],
-        procedure: ket_qua.meta?.procedure ?? undefined,
-        status: ket_qua.meta?.status ?? "answered",
-        options: ket_qua.meta?.options ?? [],
-        abstained: (ket_qua.meta?.status ?? "answered") !== "answered",
-        suggestions: ket_qua.meta?.suggestions ?? [],
+      const end: ChatResponse = {
+        answer: result.answer || accumulated,
+        citations: result.meta?.citations ?? [],
+        documents: result.meta?.documents ?? [],
+        procedure: result.meta?.procedure ?? undefined,
+        status: result.meta?.status ?? "answered",
+        options: result.meta?.options ?? [],
+        abstained: (result.meta?.status ?? "answered") !== "answered",
+        suggestions: result.meta?.suggestions ?? [],
       };
       replaceMessage(conversationId, {
-        ...assistantMessage(cuoi),
-        id: dangTraLoi.id,
-        messageId: ket_qua.messageId ?? ket_qua.meta?.message_id,
+        ...assistantMessage(end),
+        id: isAnswering.id,
+        messageId: result.messageId ?? result.meta?.message_id,
       });
-      if (cuoi.status === "clarify") setPendingOptions([]);
+      if (end.status === "clarify") setPendingOptions([]);
 
     } catch (error) {
       if (controller.signal.aborted) {
-        daHien += hangDoi;
-        hangDoi = "";
-        const partial = daHien.trim();
+        hasShown += queue;
+        queue = "";
+        const partial = hasShown.trim();
         replaceMessage(conversationId, {
-          ...dangTraLoi,
+          ...isAnswering,
           phase: undefined,
           blocks: [
             {
@@ -761,24 +761,24 @@ export default function ChatPage() {
         });
         return;
       }
-      const thong_diep =
+      const message =
         error instanceof Error ? error.message : "Không thể kết nối tới máy chủ.";
       if (error instanceof ApiError && error.status === 401 && !currentUser) {
         resetTemporaryConversation();
         setActiveSession(null);
       }
       replaceMessage(conversationId, {
-        ...errorMessage(thong_diep),
-        id: dangTraLoi.id,
-        blocks: daHien
+        ...errorMessage(message),
+        id: isAnswering.id,
+        blocks: hasShown
           ? [
-              { kind: "paragraph", text: daHien },
-              { kind: "paragraph", text: `(${thong_diep})` },
+              { kind: "paragraph", text: hasShown },
+              { kind: "paragraph", text: `(${message})` },
             ]
-          : [{ kind: "paragraph", text: thong_diep }],
+          : [{ kind: "paragraph", text: message }],
       });
     } finally {
-      window.clearInterval(dongHo);
+      window.clearInterval(timer);
       abortRef.current = null;
       setIsSending(false);
     }
@@ -797,8 +797,8 @@ export default function ChatPage() {
 
   const handlePickOption = (option: ClarifyOption) => {
     if (isSending) return;
-    const cau = option.value ? `${option.label} (mã ${option.value})` : option.label;
-    void handleSend(cau);
+    const question = option.value ? `${option.label} (mã ${option.value})` : option.label;
+    void handleSend(question);
   };
 
   const handleTogglePin = async (targetId?: string) => {
@@ -879,7 +879,7 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="min-h-screen bg-main-bg font-sans text-text-primary antialiased">
+    <div className="min-h-[100dvh] overflow-x-hidden bg-main-bg font-sans text-text-primary antialiased">
       {currentUser ? (
         <ChatSidebar
           pinned={pinned}
@@ -914,7 +914,7 @@ export default function ChatPage() {
         />
 
         {messages.length === 0 ? (
-          <main className="relative flex min-h-[calc(100vh-64px)] flex-col justify-between pt-16">
+          <main className="relative flex min-h-[calc(100dvh-64px)] flex-col justify-between pt-16">
             <WelcomeView
               suggestions={suggestions.slice(0, 3)}
               prefill={prefill}
@@ -928,8 +928,8 @@ export default function ChatPage() {
           </main>
         ) : (
           <>
-            <main className="relative min-h-[calc(100vh-140px)] pb-36 pt-16">
-              <div className="mx-auto max-w-[840px] px-6 py-8">
+            <main className="relative min-h-[calc(100dvh-140px)] pb-40 pt-16">
+              <div className="mx-auto max-w-[840px] px-4 py-6 sm:px-6 sm:py-8">
                 <SpeechProvider>
                   <MessageList
                     messages={messages}
@@ -940,13 +940,13 @@ export default function ChatPage() {
                     }}
                   />
                 </SpeechProvider>
-                <div ref={cuoiTrang} />
+                <div ref={endOfPage} />
               </div>
             </main>
 
             <div
               className={[
-                "fixed bottom-0 left-0 right-0 z-40 border-t border-border-color bg-main-bg/90 px-4 pb-4 pt-3 backdrop-blur-md md:px-8",
+                "fixed bottom-0 left-0 right-0 z-40 border-t border-border-color bg-main-bg/90 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 backdrop-blur-md sm:px-8 sm:pb-4 sm:pt-3",
                 currentUser && !sidebarCollapsed ? "md:left-[260px]" : "",
               ].join(" ")}
             >
@@ -977,7 +977,7 @@ export default function ChatPage() {
                 <p className="mt-2 text-center text-[12px] text-text-secondary">
                   Thông tin chỉ mang tính tham khảo và Vui lòng đối chiếu với nguồn chính thức trước khi thực hiện.
                 </p>
-                <p className="mt-2 whitespace-nowrap text-center text-[11px] text-text-secondary">
+                <p className="mt-2 whitespace-normal text-center text-[10px] leading-snug text-text-secondary sm:text-[11px]">
                   (Lưu ý: Dữ liệu cập nhật lần cuối vào ngày 01/11/2026 cho giai đoạn phát triển, sẽ cập nhật tính năng tự động cập nhật dữ liệu định kì sau)
                 </p>
               </div>

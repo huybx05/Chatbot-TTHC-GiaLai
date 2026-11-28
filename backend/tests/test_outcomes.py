@@ -26,11 +26,11 @@ def _state(cau: str, **ghi_de) -> AgentState:
 
 
 def _hoi_lai(**ghi_de) -> dict:
-    return asyncio.run(graph.node_hoi_lai(_state("câu hỏi", **ghi_de)))
+    return asyncio.run(graph.node_clarify(_state("câu hỏi", **ghi_de)))
 
 
 def _tu_choi(ly_do: str) -> dict:
-    return asyncio.run(graph.node_tu_choi(_state("câu hỏi", branch_reason=ly_do)))
+    return asyncio.run(graph.node_refuse(_state("câu hỏi", branch_reason=ly_do)))
 
 
 # ── ① Hỏi lại: câu hỏi theo đúng nguyên nhân ────────────────────────────
@@ -104,7 +104,7 @@ def test_tu_choi_noi_thieu_cai_gi(ly_do: str, manh: str) -> None:
 def test_tu_choi_ly_do_la_thi_van_noi_duoc_lam_gi() -> None:
     """Lý do lạ không được tạo ra lời từ chối rỗng — phải nói hệ thống làm được gì."""
     ra = _tu_choi("lý do nào đó không thuộc nhóm nào")
-    assert ra["refusal"] == graph.TU_CHOI_CHUNG
+    assert ra["refusal"] == graph.GENERIC_REFUSAL
     assert "hồ sơ" in ra["refusal"].lower()
 
 
@@ -124,7 +124,7 @@ def test_ket_thuc_giu_clarify_khi_khong_co_lua_chon() -> None:
         branch_signal="clarify",
         clarify={"question": "", "options": []},
     )
-    ra = asyncio.run(graph.node_ket_thuc(state))
+    ra = asyncio.run(graph.node_finish(state))
     assert ra["outcome"] == Outcome.CLARIFY.value
     assert ra["clarify"]["options"] == []
 
@@ -139,7 +139,7 @@ def test_ket_thuc_giu_hoi_lai_co_lua_chon() -> None:
             "options": [{"value": "1.115350", "label": "Cấp lại", "hint": ""}],
         },
     )
-    ra = asyncio.run(graph.node_ket_thuc(state))
+    ra = asyncio.run(graph.node_finish(state))
     assert ra["outcome"] == Outcome.CLARIFY.value
     assert "refusal" not in ra
     # Không vá gì cả: giữ nguyên câu hỏi và lựa chọn đã có trong trạng thái.
@@ -150,10 +150,10 @@ def test_ket_thuc_giu_hoi_lai_co_lua_chon() -> None:
 # ── ④ Lời từ chối phải đi ra ngoài được ─────────────────────────────────
 
 
-def test_loi_tu_choi_vao_ket_qua_va_ban_in() -> None:
+def test_refusal_reason_vao_ket_qua_va_ban_in() -> None:
     """``to_dict`` và bản in phải mang lời từ chối, nếu không người dùng chỉ thấy "Không trả
     lời được" mà không biết vì sao."""
-    from backend.app.workflow.run import RunResult, tom_tat
+    from backend.app.workflow.run import RunResult, summarize
 
     state = new_state("câu hỏi")
     state["refusal"] = "Dữ liệu chưa có thông tin **người ký**."
@@ -161,7 +161,7 @@ def test_loi_tu_choi_vao_ket_qua_va_ban_in() -> None:
 
     ket_qua = RunResult(question="câu hỏi", state=state, ms=1)
     assert ket_qua.to_dict()["refusal"]
-    assert "người ký" in tom_tat(ket_qua)
+    assert "người ký" in summarize(ket_qua)
 
 
 # ── ⑤ Chốt lật "từ chối → hỏi lại" phải hẹp ─────────────────────────────
@@ -192,14 +192,14 @@ def _res_co_ung_vien():
 
 def test_ly_do_mo_ho_thi_lat_thanh_hoi_lai() -> None:
     qd = _qd("", "empty", "nhiều thủ tục cùng khớp tên, cần làm rõ")
-    ra = graph._abstain_khi_co_lua_chon(qd, _res_co_ung_vien())
+    ra = graph._abstain_with_options(qd, _res_co_ung_vien())
     assert ra.signal == "clarify"
 
 
 def test_ly_do_khong_mo_hinh_hoa_thi_giu_tu_choi() -> None:
     """Có ứng viên trong dữ liệu không biến câu "xếp hạng theo lệ phí" thành hỏi lại."""
     qd = _qd("", "empty", "hỏi về mức lệ phí cao nhất, cần so sánh")
-    ra = graph._abstain_khi_co_lua_chon(qd, _res_co_ung_vien())
+    ra = graph._abstain_with_options(qd, _res_co_ung_vien())
     assert ra.signal == "empty"
 
 
@@ -210,4 +210,4 @@ def test_khong_du_hai_ung_vien_thi_giu_tu_choi() -> None:
     r = Resolution(question="câu hỏi")
     r.procedure = ProcedureResolution(ambiguous=False, alternatives=[("1.115350", "Cấp lại", 0.7)])
     qd = _qd("", "empty", "nhiều thủ tục cùng khớp")
-    assert graph._abstain_khi_co_lua_chon(qd, r).signal == "empty"
+    assert graph._abstain_with_options(qd, r).signal == "empty"

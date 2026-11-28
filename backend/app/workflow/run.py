@@ -14,11 +14,11 @@ Mốc này **chưa có bước sinh câu trả lời** (việc 13.13) và **chư
 (việc 13.14). Nên kết quả là **bằng chứng đã tìm được**, không phải câu văn trả lời người dân:
 
 * ``outcome = answered`` nghĩa là *"tìm được bằng chứng"*, **không** phải *"đã có câu trả lời"*;
-* ``evidence`` là danh sách mục đã chuẩn hoá, mỗi mục có ``kind`` cho biết nó thuộc loại gì;
+* ``evidence`` là danh sách mục đã textẩn hoá, mỗi mục có ``kind`` cho biết nó thuộc loại gì;
 * ``clarify`` có nội dung khi phải hỏi lại;
 * ``timings`` cho biết thời gian từng chặng.
 
-``tom_tat()`` in ra bản đọc được, và nói rõ **chưa sinh câu trả lời** — để không ai đọc nhầm
+``summarize()`` in ra bản đọc được, và nói rõ **chưa sinh câu trả lời** — để không ai đọc nhầm
 bằng chứng thành câu trả lời.
 
 ## Ghi vết một dòng
@@ -88,9 +88,9 @@ class RunResult:
         với ``generate=False``) thì dựng từ **bằng chứng** — nguồn là thứ thuộc về bằng chứng,
         không phải thứ chỉ tồn tại sau khi sinh.
         """
-        co_san = list(self.state.get("citations") or [])
-        if co_san:
-            return co_san
+        available = list(self.state.get("citations") or [])
+        if available:
+            return available
         evidence = list(self.state.get("evidence") or [])
         if not evidence:
             return []
@@ -98,8 +98,8 @@ class RunResult:
 
         frame = dict(self.state.get("question_frame") or {})
         return [
-            dict(muc)
-            for muc in sinh.build_citations(
+            dict(item)
+            for item in sinh.build_citations(
                 evidence,
                 requests=list(frame.get("requests") or []),
                 coverage=list(self.state.get("coverage") or []),
@@ -227,7 +227,7 @@ async def ask(
     Không nuốt lỗi: đồ thị đã được thiết kế để mọi bước tự bắt lỗi và báo tín hiệu, nên lỗi
     thoát ra tới đây là lỗi **của chính đồ thị** — cần thấy, không cần giấu.
     """
-    bat_dau = time.perf_counter()
+    started_at = time.perf_counter()
     state = new_state(question, turn_index=turn_index)
     state["original_question"] = original_question or question
     state["retrieval_question"] = question
@@ -238,64 +238,64 @@ async def ask(
     state["force_branch"] = force_branch
 
     try:
-        ra = await WORKFLOW.ainvoke(state)
+        workflow_result = await WORKFLOW.ainvoke(state)
     except Exception:
-        logger.exception("Luồng xử lý ném ngoại lệ: %s", _ngan(question))
-        chi_tiet = traceback.format_exc()
-        ket_qua = RunResult(
+        logger.exception("Luồng xử lý ném ngoại lệ: %s", _shorten(question))
+        details = traceback.format_exc()
+        result = RunResult(
             question=question,
             state={**state, "outcome": Outcome.ERROR.value},
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            ms=int((time.perf_counter() - started_at) * 1000),
             ran=False,
         )
-        logger.info(_dong_vet(ket_qua))
+        logger.info(_trace(result))
         if log_trace:
             trace_log.append(
-                ket_qua, source=source, phase="error", error_detail=chi_tiet
+                result, source=source, phase="error", error_detail=details
             )
-        return ket_qua
+        return result
 
-    ket_qua = RunResult(
+    result = RunResult(
         question=question,
-        state=ra,  # type: ignore[arg-type]
-        ms=int((time.perf_counter() - bat_dau) * 1000),
+        state=workflow_result,  # type: ignore[arg-type]
+        ms=int((time.perf_counter() - started_at) * 1000),
     )
-    logger.info(_dong_vet(ket_qua))
+    logger.info(_trace(result))
     if log_trace:
-        trace_log.append(ket_qua, source=source)
-    return ket_qua
+        trace_log.append(result, source=source)
+    return result
 
 
-def _ngan(chu: str, gioi_han: int = MAX_LOG_CHARS) -> str:
-    chu = " ".join(str(chu).split())
-    return chu if len(chu) <= gioi_han else chu[: gioi_han - 1] + "…"
+def _shorten(text: str, limit: int = MAX_LOG_CHARS) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _dong_vet(ket_qua: RunResult) -> str:
+def _trace(result: RunResult) -> str:
     """Một dòng, dạng ``khoá=giá_trị`` — đọc bằng mắt và bằng máy đều được.
 
     Không có lý do chọn nhánh ở đây. Người đọc cần biết **câu này đi đâu, ra gì, mất bao
     lâu**; còn "vì sao" là chuyện của người gỡ lỗi, ghi riêng ở mức ``DEBUG`` để không làm
     nhiễu dòng vết của mỗi câu.
     """
-    if ket_qua.reason:
-        logger.debug("Lý do định tuyến: %s", ket_qua.reason)
+    if result.reason:
+        logger.debug("Lý do định tuyến: %s", result.reason)
     return (
-        f'workflow q="{_ngan(ket_qua.question)}" '
-        f"branch={ket_qua.branch or '-'} "
-        f"signal={ket_qua.signal or '-'} "
-        f"outcome={ket_qua.outcome or '-'} "
-        f"ev={len(ket_qua.evidence)} "
-        f"nhung={int(bool(ket_qua.state.get('embedding_used')))} "
-        f"total_ms={ket_qua.ms} "
-        f"branch_ms={ket_qua.timings.get('branch_ms', 0)}"
+        f'workflow q="{_shorten(result.question)}" '
+        f"branch={result.branch or '-'} "
+        f"signal={result.signal or '-'} "
+        f"outcome={result.outcome or '-'} "
+        f"ev={len(result.evidence)} "
+        f"nhung={int(bool(result.state.get('embedding_used')))} "
+        f"total_ms={result.ms} "
+        f"branch_ms={result.timings.get('branch_ms', 0)}"
     )
 
 
 # ── Bản đọc được cho người dùng CLI ──────────────────────────────────────
 
 #: Nhãn loại bằng chứng — dùng **tên nguồn dữ liệu** để đồng nhất với nhánh.
-NHAN_LOAI = {
+BRANCH_LABELS = {
     "fact": "PostgreSQL",
     "graph": "Neo4j",
     "chunk": "Hybrid",
@@ -303,7 +303,7 @@ NHAN_LOAI = {
 }
 
 #: Nhãn nhánh — cũng dùng tên nguồn để người đọc không phải nhớ hai bộ tên.
-NHAN_NHANH = {
+ROUTE_LABELS = {
     "fact_lookup": "PostgreSQL",
     "graph": "Neo4j",
     "hybrid": "Hybrid",
@@ -311,7 +311,7 @@ NHAN_NHANH = {
 }
 
 #: Nhãn kết cục.
-NHAN_KET_CUC = {
+OUTCOME_LABELS = {
     "answered": "Tìm được bằng chứng",
     "clarify": "Cần hỏi lại",
     "need_identity": "Cần biết thủ tục nào",
@@ -320,74 +320,76 @@ NHAN_KET_CUC = {
 }
 
 
-def tom_tat(ket_qua: RunResult, *, so_bang_chung: int = 3) -> str:
+def summarize(result: RunResult, *, evidence_limit: int = 3) -> str:
     """Bản đọc được của một lượt — dùng cho CLI và cho trang kiểm thử.
 
     Cố ý **ngắn**: chỉ câu hỏi, nguồn đã trả lời, kết cục, thời gian, và ngữ cảnh tìm được.
     Lý do chọn nhánh và mã tín hiệu nội bộ **không** in ở đây — chúng nằm trong dòng vết
     ``workflow q=... why="..."``, là chỗ để gỡ lỗi. Bản in cho người đọc không phải bản gỡ lỗi.
     """
-    so_muc = len(ket_qua.evidence)
-    dong: list[str] = [
-        f"Câu hỏi : {ket_qua.question}",
-        f"Nguồn   : {NHAN_NHANH.get(ket_qua.branch, ket_qua.branch)}",
-        f"Kết cục : {NHAN_KET_CUC.get(ket_qua.outcome, ket_qua.outcome)}",
-        f"Thời gian: {ket_qua.ms} ms  ·  ngữ cảnh: {so_muc} mục",
+    item_count = len(result.evidence)
+    lines: list[str] = [
+        f"Câu hỏi : {result.question}",
+        f"Nguồn   : {ROUTE_LABELS.get(result.branch, result.branch)}",
+        f"Kết cục : {OUTCOME_LABELS.get(result.outcome, result.outcome)}",
+        f"Thời gian: {result.ms} ms  ·  ngữ cảnh: {item_count} mục",
     ]
 
-    ma = (ket_qua.state.get("resolution") or {}).get("code") or ""
-    if ket_qua.state.get("codes"):
-        dong.append(f"Mã thủ tục: {', '.join(ket_qua.state['codes'])}")
-    elif ma:
-        ten = (ket_qua.state.get("resolution") or {}).get("name") or ""
-        dong.append(f"Thủ tục  : {ma}" + (f" — {ten}" if ten else ""))
+    procedure_code = (result.state.get("resolution") or {}).get("code") or ""
+    if result.state.get("codes"):
+        lines.append(f"Mã thủ tục: {', '.join(result.state['codes'])}")
+    elif procedure_code:
+        name = (result.state.get("resolution") or {}).get("name") or ""
+        lines.append(f"Thủ tục  : {procedure_code}" + (f" — {name}" if name else ""))
 
-    if ket_qua.answer:
-        dong.append("")
-        dong.append("Trả lời:")
-        dong.extend(f"  {dong_cau}" for dong_cau in ket_qua.answer.splitlines())
-    elif ket_qua.state.get("answer_error"):
-        dong.append("")
-        dong.append(f"(chưa sinh được câu trả lời: {ket_qua.state['answer_error']})")
+    if result.answer:
+        lines.append("")
+        lines.append("Trả lời:")
+        lines.extend(f"  {sentence}" for sentence in result.answer.splitlines())
+    elif result.state.get("answer_error"):
+        lines.append("")
+        lines.append(f"(chưa sinh được câu trả lời: {result.state['answer_error']})")
 
-    if ket_qua.state.get("refusal"):
-        dong.append("")
-        dong.append(f"🚫 {ket_qua.state['refusal']}")
+    if result.state.get("refusal"):
+        lines.append("")
+        lines.append(f"🚫 {result.state['refusal']}")
 
-    if ket_qua.clarify.get("question"):
-        dong.append("")
-        dong.append(f"❓ {ket_qua.clarify['question']}")
-        for lua_chon in ket_qua.clarify.get("options") or []:
-            dong.append(f"   · {lua_chon.get('label')} ({lua_chon.get('value')})")
+    if result.clarify.get("question"):
+        lines.append("")
+        lines.append(f"❓ {result.clarify['question']}")
+        for option in result.clarify.get("options") or []:
+            lines.append(f"   · {option.get('label')} ({option.get('value')})")
 
-    if ket_qua.state.get("error"):
-        dong.append(f"⚠️  {ket_qua.state['error']}")
+    if result.state.get("error"):
+        lines.append(f"⚠️  {result.state['error']}")
 
-    if not ket_qua.evidence:
-        dong.append("")
-        dong.append("(không có bằng chứng nào)")
-        return "\n".join(dong)
+    if not result.evidence:
+        lines.append("")
+        lines.append("(không có bằng chứng nào)")
+        return "\n".join(lines)
 
-    dong.append("")
-    hien = min(so_bang_chung, len(ket_qua.evidence))
-    dong.append(f"Bằng chứng ({len(ket_qua.evidence)} mục, hiện {hien}):")
-    for chi_so, muc in enumerate(ket_qua.evidence[:so_bang_chung], start=1):
-        loai = NHAN_LOAI.get(str(muc.get("kind")), str(muc.get("kind")))
-        phan = (
-            f" [phần {muc['part_index']}: {muc.get('part_title')}]" if muc.get("part_index") else ""
+    lines.append("")
+    visible_count = min(evidence_limit, len(result.evidence))
+    lines.append(f"Bằng chứng ({len(result.evidence)} mục, hiện {visible_count}):")
+    for index, item in enumerate(result.evidence[:evidence_limit], start=1):
+        kind = BRANCH_LABELS.get(str(item.get("kind")), str(item.get("kind")))
+        part = (
+            f" [phần {item['part_index']}: {item.get('part_title')}]"
+            if item.get("part_index")
+            else ""
         )
-        tieu_de = muc.get("title") or ""
-        dong.append(f"  {chi_so}. ({loai}){phan} {tieu_de}")
-        noi_dung = " ".join(str(muc.get("content") or "").split())
-        if noi_dung:
-            dong.append(f"     {noi_dung[:220]}{'…' if len(noi_dung) > 220 else ''}")
-    if len(ket_qua.evidence) > so_bang_chung:
-        dong.append(f"  … còn {len(ket_qua.evidence) - so_bang_chung} mục nữa")
+        title = item.get("title") or ""
+        lines.append(f"  {index}. ({kind}){part} {title}")
+        content = " ".join(str(item.get("content") or "").split())
+        if content:
+            lines.append(f"     {content[:220]}{'…' if len(content) > 220 else ''}")
+    if len(result.evidence) > evidence_limit:
+        lines.append(f"  … còn {len(result.evidence) - evidence_limit} mục nữa")
 
-    dong.append("")
-    if not ket_qua.answer:
-        dong.append("— Phần trên là BẰNG CHỨNG tìm được.")
-    return "\n".join(dong)
+    lines.append("")
+    if not result.answer:
+        lines.append("— Phần trên là BẰNG CHỨNG tìm được.")
+    return "\n".join(lines)
 
 
-__all__ = ["RunResult", "ask", "tom_tat", "NHAN_NHANH", "NHAN_KET_CUC", "NHAN_LOAI"]
+__all__ = ["RunResult", "ask", "summarize", "ROUTE_LABELS", "OUTCOME_LABELS", "BRANCH_LABELS"]

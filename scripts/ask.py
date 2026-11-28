@@ -36,24 +36,24 @@ from pathlib import Path
 
 #: Chạy trực tiếp ``python scripts/ask.py`` thì thư mục gốc dự án chưa có trong ``sys.path``
 #: (Python chỉ thêm thư mục chứa tệp, tức ``scripts/``). Thêm để ``import backend`` chạy được.
-GOC_DU_AN = Path(__file__).resolve().parent.parent
-if str(GOC_DU_AN) not in sys.path:
-    sys.path.insert(0, str(GOC_DU_AN))
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app.rag import embeddings  # noqa: E402
 from backend.app.workflow import question_parser  # noqa: E402
-from backend.app.workflow.run import ask, tom_tat  # noqa: E402
+from backend.app.workflow.run import ask, summarize  # noqa: E402
 
 #: Console Windows mặc định không in được tiếng Việt (``UnicodeEncodeError`` với chữ có dấu).
 #: Ép UTF-8 để chạy được trên PowerShell/cmd mà không phải đổi cài đặt hệ thống.
-for _luong in (sys.stdout, sys.stderr):
+for _stream in (sys.stdout, sys.stderr):
     try:
-        _luong.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     except (AttributeError, OSError):
         pass
 
 #: Một số câu mẫu phủ bốn nhánh, để chạy thử nhanh mà không phải nghĩ câu hỏi.
-CAU_MAU = [
+SAMPLE_QUESTIONS = [
     "Thủ tục 1.115374 do cơ quan nào ban hành?",
     "Thủ tục 1.004873 cần hồ sơ gì?",
     "Thủ tục 1.001699 là gì?",
@@ -64,31 +64,31 @@ CAU_MAU = [
 ]
 
 
-async def hoi(cau: str) -> None:
-    ket_qua = await ask(cau)
+async def ask_question(question: str) -> None:
+    result = await ask(question)
     print()
     print("=" * 78)
-    print(tom_tat(ket_qua))
+    print(summarize(result))
     print("=" * 78)
 
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    for ten in ("httpx", "httpcore", "neo4j", "elastic_transport"):
-        logging.getLogger(ten).setLevel(logging.WARNING)
+    for name in ("httpx", "httpcore", "neo4j", "elastic_transport"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
-    tham_so = sys.argv[1:]
+    args = sys.argv[1:]
 
-    if tham_so == ["--mau"]:
-        for cau in CAU_MAU:
-            await hoi(cau)
+    if args == ["--mau"]:
+        for question in SAMPLE_QUESTIONS:
+            await ask_question(question)
         await question_parser.close_client()
         await embeddings.close()
         return
 
-    if tham_so:
-        for cau in tham_so:
-            await hoi(cau)
+    if args:
+        for question in args:
+            await ask_question(question)
         await question_parser.close_client()
         await embeddings.close()
         return
@@ -96,12 +96,12 @@ async def main() -> None:
     print("Gõ câu hỏi rồi Enter. Gõ 'q' để thoát.")
     while True:
         try:
-            cau = input("\n> ").strip()
+            question = input("\n> ").strip()
         except (EOFError, KeyboardInterrupt):
             break
-        if not cau or cau.lower() in {"q", "quit", "exit"}:
+        if not question or question.lower() in {"q", "quit", "exit"}:
             break
-        await hoi(cau)
+        await ask_question(question)
 
     await question_parser.close_client()
     await embeddings.close()

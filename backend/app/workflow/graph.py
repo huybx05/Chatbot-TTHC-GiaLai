@@ -101,16 +101,16 @@ from backend.app.workflow.state import (
 logger = logging.getLogger(__name__)
 
 #: Tên các bước. Dùng hằng số để không có chuỗi nào gõ sai ở hai nơi.
-NEO = "neo"
-DINH_DANH = "dinh_danh"
+ANCHOR_NODE = "neo"
+RESOLVE_NODE = "dinh_danh"
 ROUTER = "router"
-NHUNG_BO_SUNG = "nhung_bo_sung"
-TU_CHOI = "tu_choi"
-HOI_LAI = "hoi_lai"
-KET_THUC = "ket_thuc"
+EMBED_MISSING_NODE = "nhung_bo_sung"
+REFUSE_NODE = "tu_choi"
+CLARIFY_NODE = "hoi_lai"
+FINISH_NODE = "ket_thuc"
 
 #: Tên nhánh = tên bước của nhánh đó.
-CAC_NHANH = tuple(Branch)
+BRANCHES = tuple(Branch)
 
 #: Nhánh **cần vector câu hỏi** để chạy. Câu đã có mã mà hỏi nội dung thì router chọn nhánh
 #: lai, nhưng bước ``neo`` đã không nhúng (vì có mã) — nên phải nhúng bổ sung **một** lần
@@ -120,7 +120,7 @@ CAN_VECTOR = {Branch.HYBRID.value}
 
 #: Tín hiệu → kết cục. ``OK`` là ``ANSWERED`` vì bằng chứng đã có; bước sinh câu trả lời
 #: (việc 13.13) sẽ đọc bằng chứng chứ không đổi kết cục.
-KET_CUC = {
+OUTCOME_BY_SIGNAL = {
     BranchSignal.OK: Outcome.ANSWERED,
     BranchSignal.EMPTY: Outcome.ABSTAINED,
     BranchSignal.NOT_GRAPH: Outcome.ABSTAINED,
@@ -130,7 +130,7 @@ KET_CUC = {
 }
 
 
-def _co_entity_lam_chu_the(
+def _has_entity_subject(
     frame: dict[str, Any] | None,
     groundings: list[Any],
 ) -> bool:
@@ -156,7 +156,7 @@ def _co_entity_lam_chu_the(
     )
 
 
-def _thieu_tien_ngu(
+def _missing_antecedent(
     question: str,
     resolution: resolve.Resolution,
     *,
@@ -178,7 +178,7 @@ def _thieu_tien_ngu(
     return not resolution.codes and not resolution.ma
 
 
-def _noi_dung_hoi_lai(state: AgentState) -> dict[str, Any]:
+def _clarify_content(state: AgentState) -> dict[str, Any]:
     """Dựng câu hỏi lại **đúng nguyên nhân**, kèm lựa chọn lấy từ dữ liệu đã có.
 
     Câu hỏi chung "Bạn muốn hỏi thủ tục nào?" chỉ đúng khi không biết vì sao phải hỏi. Đo
@@ -192,8 +192,8 @@ def _noi_dung_hoi_lai(state: AgentState) -> dict[str, Any]:
     Lựa chọn luôn lấy từ dữ liệu thật, không bịa: mã thủ tục, mã văn bản, hoặc giá trị thực
     thể đã khớp.
     """
-    hien_co = dict(state.get("clarify") or {})
-    lua_chon = list(hien_co.get("options") or [])
+    existing_options = dict(state.get("clarify") or {})
+    option = list(existing_options.get("options") or [])
 
     if state.get("needs_antecedent"):
         return {
@@ -201,18 +201,21 @@ def _noi_dung_hoi_lai(state: AgentState) -> dict[str, Any]:
                 "Bạn đang nói tới thủ tục nào? Câu hỏi chưa nêu thủ tục cụ thể nên tôi chưa "
                 "biết **thủ tục này** là thủ tục nào."
             ),
-            "options": lua_chon,
+            "options": option,
         }
 
-    van_ban = list(state.get("documents") or [])
-    if len(van_ban) > 1:
+    document_resolution = list(state.get("documents") or [])
+    if len(document_resolution) > 1:
         return {
             "question": (
-                f"Có {len(van_ban)} văn bản pháp lý cùng khớp với câu hỏi. "
+                f"Có {len(document_resolution)} văn bản pháp lý cùng khớp với câu hỏi. "
                 "Bạn muốn hỏi văn bản nào?"
             ),
-            "options": lua_chon
-            or [{"value": ma, "label": ma, "hint": "văn bản pháp lý"} for ma in van_ban[:5]],
+            "options": option
+            or [
+                {"value": ma, "label": ma, "hint": "văn bản pháp lý"}
+                for ma in document_resolution[:5]
+            ],
         }
 
     alternatives = list((state.get("resolution") or {}).get("alternatives") or [])
@@ -222,7 +225,7 @@ def _noi_dung_hoi_lai(state: AgentState) -> dict[str, Any]:
                 f"Có {len(alternatives)} thủ tục cùng khớp tên với câu hỏi. "
                 "Bạn muốn hỏi thủ tục nào?"
             ),
-            "options": lua_chon
+            "options": option
             or [
                 {
                     "value": str(a.get("code") or ""),
@@ -236,20 +239,20 @@ def _noi_dung_hoi_lai(state: AgentState) -> dict[str, Any]:
     if state.get("entity_ambiguous"):
         return {
             "question": "Câu hỏi khớp nhiều giá trị trong dữ liệu. Bạn muốn hỏi giá trị nào?",
-            "options": lua_chon,
+            "options": option,
         }
 
-    if hien_co.get("question"):
-        return {"question": str(hien_co["question"]), "options": lua_chon}
+    if existing_options.get("question"):
+        return {"question": str(existing_options["question"]), "options": option}
 
     ma = str((state.get("resolution") or {}).get("code") or "")
     if ma:
-        ten = str((state.get("resolution") or {}).get("name") or ma)
-        return {"question": f"Bạn muốn hỏi về thủ tục {ten}?", "options": lua_chon}
-    return {"question": "Bạn muốn hỏi thủ tục nào?", "options": lua_chon}
+        name = str((state.get("resolution") or {}).get("name") or ma)
+        return {"question": f"Bạn muốn hỏi về thủ tục {name}?", "options": option}
+    return {"question": "Bạn muốn hỏi thủ tục nào?", "options": option}
 
 
-def _hoi_lai_mac_dinh(state: AgentState) -> dict[str, Any]:
+def _default_clarify(state: AgentState) -> dict[str, Any]:
     """Nội dung hỏi lại: giữ **lựa chọn đã có**, chỉ bổ sung câu hỏi còn thiếu.
 
     Cố ý không dựng lại từ đầu. Bản cũ trả về ``options: []`` khi câu hỏi rỗng, nên nó **xoá
@@ -257,17 +260,17 @@ def _hoi_lai_mac_dinh(state: AgentState) -> dict[str, Any]:
     ngõ cụt. Đo được: *"đổi sổ đỏ bị rách cũ"* có 3 thủ tục cùng khớp, router đã đưa 3 lựa
     chọn, rồi bị chính hàm này xoá sạch.
     """
-    hien_co = dict(state.get("clarify") or {})
-    lua_chon = list(hien_co.get("options") or [])
+    existing_options = dict(state.get("clarify") or {})
+    option = list(existing_options.get("options") or [])
 
-    if hien_co.get("question"):
-        return {"question": str(hien_co["question"]), "options": lua_chon}
+    if existing_options.get("question"):
+        return {"question": str(existing_options["question"]), "options": option}
 
     ma = str((state.get("resolution") or {}).get("code") or "")
     if ma:
-        ten = str((state.get("resolution") or {}).get("name") or ma)
-        return {"question": f"Bạn muốn hỏi về thủ tục {ten}?", "options": lua_chon}
-    return {"question": "Bạn muốn hỏi thủ tục nào?", "options": lua_chon}
+        name = str((state.get("resolution") or {}).get("name") or ma)
+        return {"question": f"Bạn muốn hỏi về thủ tục {name}?", "options": option}
+    return {"question": "Bạn muốn hỏi thủ tục nào?", "options": option}
 
 
 # ── Các bước ─────────────────────────────────────────────────────────────
@@ -284,24 +287,24 @@ async def node_neo(state: AgentState) -> dict[str, Any]:
     Cả hai đều kết luận được bằng dữ liệu đóng (danh sách tỉnh, khoá bảng ``procedures``),
     không phải bằng mô hình hay bằng điểm liên quan.
     """
-    cau = str(state.get("question") or "")
-    ket_qua = await resolve.resolve(cau, only_anchors=True)
-    patch = dict(ket_qua.state_patch())
+    question = str(state.get("question") or "")
+    result = await resolve.resolve(question, only_anchors=True)
+    patch = dict(result.state_patch())
 
-    tinh = scope.tinh_khac(cau)
-    if tinh:
+    province = scope.another_province(question)
+    if province:
         patch.update(
             {
                 "outcome": Outcome.ABSTAINED.value,
                 "branch": "",
                 "branch_signal": BranchSignal.EMPTY.value,
-                "branch_reason": f"câu hỏi về {tinh}, ngoài phạm vi dữ liệu",
-                "refusal": scope.cau_tu_choi_tinh(tinh),
+                "branch_reason": f"câu hỏi về {province}, ngoài phạm vi dữ liệu",
+                "refusal": scope.province_refusal(province),
             }
         )
         return patch
 
-    if ket_qua.asked_codes and not ket_qua.codes:
+    if result.asked_codes and not result.codes:
         # Người dùng nêu mã **và** mã đó không tồn tại. Đây khác "không nêu mã": câu hỏi đã
         # chỉ đích danh một thủ tục, nên phải nói rõ mã đó không có thay vì đi tìm theo nghĩa
         # rồi trả lời bằng thủ tục khác.
@@ -311,7 +314,7 @@ async def node_neo(state: AgentState) -> dict[str, Any]:
                 "branch": "",
                 "branch_signal": BranchSignal.EMPTY.value,
                 "branch_reason": "mã thủ tục không tồn tại",
-                "refusal": scope.cau_tu_choi_ma(ket_qua.asked_codes),
+                "refusal": scope.code_refusal(result.asked_codes),
             }
         )
         return patch
@@ -319,7 +322,7 @@ async def node_neo(state: AgentState) -> dict[str, Any]:
     return patch
 
 
-async def node_dinh_danh(state: AgentState) -> dict[str, Any]:
+async def node_resolve(state: AgentState) -> dict[str, Any]:
     """Bước ②: nhúng **một lần** rồi định danh thủ tục theo tên.
 
     Câu không có neo (không mã, không văn bản, không thực thể đủ) mới tới đây. Bước này làm
@@ -329,18 +332,18 @@ async def node_dinh_danh(state: AgentState) -> dict[str, Any]:
     sinh từ bằng chứng thật (PostgreSQL / Neo4j / Hybrid), nên không còn đường nào trả về đáp
     án soạn sẵn của một thủ tục khác.
     """
-    cau = str(state.get("question") or "")
+    question = str(state.get("question") or "")
 
-    vector = await embeddings.embed(cau)
-    dau_vet = resolve.remember_vector(vector)
-    ket_qua = await resolve.resolve(cau, vector=vector)
-    apply_memory_antecedent(ket_qua, state.get("memory"))
+    vector = await embeddings.embed(question)
+    trace = resolve.remember_vector(vector)
+    result = await resolve.resolve(question, vector=vector)
+    apply_memory_antecedent(result, state.get("memory"))
 
     # Vá của bộ định danh **trước**, rồi mới ghi đè phần vector: ``state_patch`` mang
     # ``vector_hash=""`` cho câu chưa nhúng, nên nếu ghi đè trước thì dấu vết bị xoá và bước
     # sau tưởng chưa nhúng.
-    patch: dict[str, Any] = dict(ket_qua.state_patch())
-    patch["vector_hash"] = dau_vet
+    patch: dict[str, Any] = dict(result.state_patch())
+    patch["vector_hash"] = trace
     patch["embedding_used"] = True
     patch["branch"] = ""
     patch["branch_signal"] = BranchSignal.OK.value
@@ -360,24 +363,24 @@ async def node_router(state: AgentState) -> dict[str, Any]:
     Không bao giờ để parser làm hỏng lượt: lỗi API, timeout hoặc frame sai schema đều thành
     một lý do và rơi về luật.
     """
-    cau = str(state.get("question") or "")
-    ket_qua = _dung_lai_ket_qua(state)
+    question = str(state.get("question") or "")
+    result = _rebuild_result(state)
 
-    nguon_vector = _GroundingVector(state, cau)
-    quyet_dinh, ly_do_du_phong, frame, groundings, grounding_ms = await _chon_nhanh(
-        cau,
-        ket_qua,
+    vector_source = _GroundingVector(state, question)
+    decision, fallback_reason, frame, groundings, grounding_ms = await _select_branch(
+        question,
+        result,
         memory=state.get("memory"),
         memory_anchor=state.get("memory_anchor"),
-        original_question=str(state.get("original_question") or cau),
-        get_vector=nguon_vector.get,
+        original_question=str(state.get("original_question") or question),
+        get_vector=vector_source.get,
     )
-    if not _co_entity_lam_chu_the(frame, groundings):
-        quyet_dinh = _abstain_khi_co_lua_chon(quyet_dinh, ket_qua)
+    if not _has_entity_subject(frame, groundings):
+        decision = _abstain_with_options(decision, result)
     forced = str(state.get("force_branch") or "")
     if forced in {Branch.GRAPH.value, Branch.HYBRID.value}:
-        quyet_dinh = replace(
-            quyet_dinh,
+        decision = replace(
+            decision,
             branch=forced,
             signal=BranchSignal.OK.value,
             reason=f"ép nhánh {forced} cho đánh giá",
@@ -390,19 +393,19 @@ async def node_router(state: AgentState) -> dict[str, Any]:
         and not frame.get("subject_mentions")
     )
     memory_view = dict(state.get("memory") or {})
-    missing_pronoun = _thieu_tien_ngu(
-        cau,
-        ket_qua,
+    missing_pronoun = _missing_antecedent(
+        question,
+        result,
         co_active=bool(memory_view.get("active_procedure")),
         frame_missing_subject=frame_missing_subject,
     )
     if (
-        ket_qua.needs_antecedent or frame_missing_subject or missing_pronoun
-    ) and quyet_dinh.signal != BranchSignal.CLARIFY.value:
+        result.needs_antecedent or frame_missing_subject or missing_pronoun
+    ) and decision.signal != BranchSignal.CLARIFY.value:
         # Đại từ không có tiền ngữ, hoặc parser báo thiếu chủ thể: không được
         # để resolver/vector biến câu mơ hồ thành một thủ tục cụ thể.
-        quyet_dinh = replace(
-            quyet_dinh,
+        decision = replace(
+            decision,
             branch="",
             signal=BranchSignal.CLARIFY.value,
             reason="câu thiếu chủ thể hoặc đại từ không có tiền ngữ",
@@ -410,17 +413,17 @@ async def node_router(state: AgentState) -> dict[str, Any]:
         )
 
     patch: dict[str, Any] = {
-        "branch": quyet_dinh.branch,
-        "branch_signal": quyet_dinh.signal,
-        "branch_reason": quyet_dinh.reason,
-        "router_source": quyet_dinh.source,
-        "router_fallback_reason": ly_do_du_phong,
+        "branch": decision.branch,
+        "branch_signal": decision.signal,
+        "branch_reason": decision.reason,
+        "router_source": decision.source,
+        "router_fallback_reason": fallback_reason,
         # Phân tích ý của mô hình: quyết định bước bổ sung và quyền nói "chưa ghi nhận".
-        "parts": list(quyet_dinh.parts),
-        "subjects": list(quyet_dinh.subjects),
+        "parts": list(decision.parts),
+        "subjects": list(decision.subjects),
         "tokens": {
-            "input": quyet_dinh.tokens_in,
-            "output": quyet_dinh.tokens_out,
+            "input": decision.tokens_in,
+            "output": decision.tokens_out,
         },
     }
     if frame is not None:
@@ -432,16 +435,16 @@ async def node_router(state: AgentState) -> dict[str, Any]:
             groundings,
         ).to_dict()
         # Nhãn nguồn lực suy bằng mã nguồn (không phải nhãn nhánh của router cũ).
-        phan_loai = plan_class.classify_turn(frame, groundings)
-        patch["plan_class"] = phan_loai.plan_class.value
-        patch["plan_class_reason"] = phan_loai.reason
-        patch["request_plan_class"] = [item.to_dict() for item in phan_loai.requests]
+        classification = plan_class.classify_turn(frame, groundings)
+        patch["plan_class"] = classification.plan_class.value
+        patch["plan_class_reason"] = classification.reason
+        patch["request_plan_class"] = [item.to_dict() for item in classification.requests]
     if groundings:
         patch["groundings"] = [item.to_dict() for item in groundings]
 
     # Ba tầng procedure: candidate từ resolver/grounding, grounded đã xác nhận,
     # answered chỉ được set ở bước kết thúc khi có evidence.
-    candidate_resolution = dict(ket_qua.state_patch().get("resolution") or {})
+    candidate_resolution = dict(result.state_patch().get("resolution") or {})
     identity_candidates = merge_candidates(
         candidates_from_resolution(candidate_resolution),
         candidates_from_groundings(groundings),
@@ -452,10 +455,10 @@ async def node_router(state: AgentState) -> dict[str, Any]:
     if grounded_identity:
         patch["grounded_procedure"] = grounded_identity
 
-    if nguon_vector.used:
+    if vector_source.used:
         # Grounding đã dùng vector (nhúng hoặc lấy lại) — ghi đúng thực tế để phép đo
         # "mỗi câu nhúng tối đa một lần" không bị sai.
-        vector = await nguon_vector.get()
+        vector = await vector_source.get()
         if not str(state.get("vector_hash") or ""):
             patch["vector_hash"] = resolve.remember_vector(vector)
             patch["embedding_used"] = True
@@ -514,22 +517,22 @@ async def node_router(state: AgentState) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             logger.warning("memory recall thất bại", exc_info=True)
 
-    if quyet_dinh.branch:
+    if decision.branch:
         # Chỉ nhánh chạy thật mới cần cộng thời gian quyết định vào ``router_ms``. Câu bị
         # đưa sang hỏi lại / từ chối vẫn có chi phí, nhưng ghi ở đây là đủ để đo.
         patch["timings"] = {
             **dict(state.get("timings") or {}),
-            "router_ms": quyet_dinh.ms,
+            "router_ms": decision.ms,
             "grounding_ms": grounding_ms,
         }
     else:
         patch["timings"] = {
             **dict(state.get("timings") or {}),
-            "router_ms": quyet_dinh.ms,
+            "router_ms": decision.ms,
             "grounding_ms": grounding_ms,
         }
-        if quyet_dinh.signal == BranchSignal.CLARIFY.value:
-            clarify = _clarify_co_lua_chon(quyet_dinh, ket_qua)
+        if decision.signal == BranchSignal.CLARIFY.value:
+            clarify = _clarify_with_options(decision, result)
             if not clarify.get("options"):
                 for item in groundings:
                     if item.status == "ambiguous" and item.alternatives:
@@ -548,7 +551,7 @@ async def node_router(state: AgentState) -> dict[str, Any]:
 
 #: Dấu hiệu trong lý do cho thấy câu hỏi **mơ hồ vì tên gọi**, tức là hỏi lại sẽ hữu ích.
 #: Cố ý hẹp: chỉ những cụm này mới đủ để lật một quyết định "từ chối" thành "hỏi lại".
-DAU_HIEU_MO_HO: tuple[str, ...] = (
+AMBIGUITY_SIGNALS: tuple[str, ...] = (
     "cùng khớp",
     "cung khop",
     "mơ hồ",
@@ -558,7 +561,7 @@ DAU_HIEU_MO_HO: tuple[str, ...] = (
 )
 
 
-def _abstain_khi_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution):
+def _abstain_with_options(decision, result: resolve.Resolution):
     """Từ chối là **sai** khi hệ thống đang có sẵn lựa chọn để đưa ra.
 
     Mô hình không ổn định ở đúng chỗ này: cùng một câu, lúc chọn ``clarify`` lúc chọn
@@ -568,12 +571,12 @@ def _abstain_khi_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution):
     Nên chốt bằng **dữ liệu**: có từ hai ứng viên trở lên thì phải hỏi lại, vì đó là câu trả
     lời hữu ích hơn — người dùng chọn một cái là xong.
     """
-    if quyet_dinh.signal != BranchSignal.EMPTY.value:
-        return quyet_dinh
+    if decision.signal != BranchSignal.EMPTY.value:
+        return decision
 
-    alternatives = ket_qua.procedure.alternatives or []
+    alternatives = result.procedure.alternatives or []
     if len(alternatives) < 2:
-        return quyet_dinh
+        return decision
 
     # **Chỉ** lật khi lý do nói về mơ hồ tên gọi. Nếu lý do thuộc nhóm "không mô hình hoá"
     # (người ký, hiệu lực, so sánh/xếp hạng, không khớp thủ tục nào) thì dữ liệu có ứng viên
@@ -581,8 +584,8 @@ def _abstain_khi_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution):
     #
     # Đo được: *"Thủ tục nào có lệ phí cao nhất?"* bị lật thành "3 thủ tục cùng khớp, bạn muốn
     # hỏi thủ tục nào?" — một câu hỏi lại vô nghĩa cho câu hỏi cần xếp hạng.
-    if not any(x in quyet_dinh.reason.lower() for x in DAU_HIEU_MO_HO):
-        return quyet_dinh
+    if not any(x in decision.reason.lower() for x in AMBIGUITY_SIGNALS):
+        return decision
 
     return RouterDecision(
         branch="",
@@ -591,18 +594,18 @@ def _abstain_khi_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution):
             "có nhiều thủ tục cùng khớp tên nên phải hỏi lại, không từ chối"
             f" ({len(alternatives)} lựa chọn)"
         ),
-        confident=quyet_dinh.confident,
+        confident=decision.confident,
         clarify=ClarifyInfo(question="", options=[]),
-        source=quyet_dinh.source,
-        ms=quyet_dinh.ms,
-        tokens_in=quyet_dinh.tokens_in,
-        tokens_out=quyet_dinh.tokens_out,
-        tokens_cached=quyet_dinh.tokens_cached,
-        model=quyet_dinh.model,
+        source=decision.source,
+        ms=decision.ms,
+        tokens_in=decision.tokens_in,
+        tokens_out=decision.tokens_out,
+        tokens_cached=decision.tokens_cached,
+        model=decision.model,
     )
 
 
-def _clarify_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution) -> dict[str, Any]:
+def _clarify_with_options(decision, result: resolve.Resolution) -> dict[str, Any]:
     """Bổ sung danh sách lựa chọn cho câu hỏi lại, lấy từ những gì bộ định danh đã tìm được.
 
     Mô hình chỉ quyết định **có cần hỏi lại hay không**; nó không biết mã thủ tục. Nếu để
@@ -611,16 +614,16 @@ def _clarify_co_lua_chon(quyet_dinh, ket_qua: resolve.Resolution) -> dict[str, A
     đúng trạng thái này.
 
     Khi bộ định danh không có ứng viên nào thì để rỗng, và bước ``hoi_lai`` sẽ đổi thành lời
-    từ chối kèm hướng dẫn (xem ``node_hoi_lai``).
+    từ chối kèm hướng dẫn (xem ``node_clarify``).
     """
-    hien_co = dict(quyet_dinh.clarify or {})
-    lua_chon = list(hien_co.get("options") or [])
+    existing_options = dict(decision.clarify or {})
+    option = list(existing_options.get("options") or [])
 
-    if not lua_chon:
-        for ma, ten, _diem in (ket_qua.procedure.alternatives or [])[:5]:
-            lua_chon.append({"value": ma, "label": ten or ma, "hint": f"mã {ma}"})
+    if not option:
+        for ma, name, _score in (result.procedure.alternatives or [])[:5]:
+            option.append({"value": ma, "label": name or ma, "hint": f"mã {ma}"})
 
-    return {"question": hien_co.get("question") or "", "options": lua_chon}
+    return {"question": existing_options.get("question") or "", "options": option}
 
 
 class _GroundingVector:
@@ -641,9 +644,9 @@ class _GroundingVector:
         return self._value
 
 
-async def _chon_nhanh(
+async def _select_branch(
     question: str,
-    ket_qua: resolve.Resolution,
+    result: resolve.Resolution,
     *,
     get_vector: Callable[[], Awaitable[list[float]]] | None = None,
     memory: dict[str, Any] | None = None,
@@ -656,36 +659,36 @@ async def _chon_nhanh(
     parser bị tắt hoặc lỗi — khi đó ``groundings`` cũng rỗng và router luật quyết định.
     """
     if not question_parser.enabled():
-        return decide(ket_qua), "tắt semantic parser bằng cấu hình", None, [], 0
+        return decide(result), "tắt semantic parser bằng cấu hình", None, [], 0
 
     try:
         parsed = await question_parser.parse_question(
             question,
-            ket_qua,
+            result,
             memory=memory,
             original_question=original_question,
         )
     except question_parser.QuestionParserError as exc:
         logger.warning("Semantic parser lỗi, rơi về router luật: %s", exc.reason)
-        return decide(ket_qua), exc.reason, None, [], 0
+        return decide(result), exc.reason, None, [], 0
 
     started = time.perf_counter()
     items = await grounding.ground_frame(
-        parsed.frame, ket_qua, question=question, get_vector=get_vector
+        parsed.frame, result, question=question, get_vector=get_vector
     )
     apply_memory_anchor_to_groundings(
         items,
         memory_anchor,
-        resolution=ket_qua,
+        resolution=result,
         original_question=original_question,
     )
-    apply_memory_to_groundings(items, memory, resolution=ket_qua)
+    apply_memory_to_groundings(items, memory, resolution=result)
     grounding_ms = int((time.perf_counter() - started) * 1000)
-    decision = question_parser.to_router_decision(parsed, ket_qua, items)
+    decision = question_parser.to_router_decision(parsed, result, items)
     return decision, "", parsed.frame, items, grounding_ms
 
 
-async def node_nhung_bo_sung(state: AgentState) -> dict[str, Any]:
+async def node_embed_missing(state: AgentState) -> dict[str, Any]:
     """Bước ②': nhúng bổ sung khi nhánh được chọn cần vector mà câu chưa nhúng.
 
     Chỉ tới đây khi câu **đã có neo** (nên bước ``neo`` đã bỏ qua việc nhúng) mà router lại
@@ -694,8 +697,8 @@ async def node_nhung_bo_sung(state: AgentState) -> dict[str, Any]:
 
     Vẫn giữ nguyên tắc một lần nhúng: câu này chưa nhúng lần nào, và bước này là lần duy nhất.
     """
-    cau = str(state.get("question") or "")
-    vector = await embeddings.embed(cau)
+    question = str(state.get("question") or "")
+    vector = await embeddings.embed(question)
     return {
         "vector_hash": resolve.remember_vector(vector),
         "embedding_used": True,
@@ -704,7 +707,7 @@ async def node_nhung_bo_sung(state: AgentState) -> dict[str, Any]:
 
 #: Nhóm lý do từ chối **đọc được**, nhận ra từ chính lý do của mô hình. Thứ tự quan trọng:
 #: nhóm cụ thể đứng trước, nhóm chung đứng sau.
-NHOM_TU_CHOI: tuple[tuple[tuple[str, ...], str], ...] = (
+REFUSAL_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("người ký", "nguoi ky", "thẩm quyền ký", "ai ký"),
         "Dữ liệu chưa có thông tin **người ký** văn bản hay quyết định. Hiện chỉ có *cơ quan "
@@ -727,28 +730,28 @@ NHOM_TU_CHOI: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 #: Lời từ chối dùng khi lý do không rơi vào nhóm nào ở trên.
-TU_CHOI_CHUNG = (
+GENERIC_REFUSAL = (
     "Tôi chưa trả lời được câu này bằng dữ liệu hiện có. "
     "Bạn có thể hỏi về: hồ sơ cần nộp, lệ phí, thời hạn, trình tự thực hiện, cơ quan ban "
     "hành, đối tượng áp dụng, kết quả nhận được, hoặc căn cứ pháp lý của một thủ tục."
 )
 
 
-def loi_tu_choi(ly_do: str) -> str:
+def refusal_reason(ly_do: str) -> str:
     """Lời từ chối đọc được, dựa trên **lý do** mà router đưa ra.
 
     Không dựng câu chung chung: người dùng cần biết *thiếu cái gì* thì mới biết đường hỏi
     cách khác. Lý do của mô hình đã nêu đúng điểm thiếu ("dữ liệu không có thông tin người
     ký"), nên việc ở đây chỉ là chọn câu giải thích phù hợp và nói rõ dữ liệu **đang có** gì.
     """
-    chu = " ".join(str(ly_do or "").lower().split())
-    for dau_hieu, loi in NHOM_TU_CHOI:
-        if any(x in chu for x in dau_hieu):
-            return loi
-    return TU_CHOI_CHUNG
+    text = " ".join(str(ly_do or "").lower().split())
+    for signal, error in REFUSAL_GROUPS:
+        if any(x in text for x in signal):
+            return error
+    return GENERIC_REFUSAL
 
 
-async def node_tu_choi(state: AgentState) -> dict[str, Any]:
+async def node_refuse(state: AgentState) -> dict[str, Any]:
     """Bước từ chối: hiểu câu hỏi nhưng dữ liệu **không có** câu trả lời.
 
     Khác ``hoi_lai``: không hỏi thêm, vì người dùng đã nói rõ điều họ muốn — chỉ là hệ thống
@@ -756,18 +759,18 @@ async def node_tu_choi(state: AgentState) -> dict[str, Any]:
     người dùng cần biết hệ thống làm được gì để hỏi lại cho đúng.
     """
     ly_do = str(state.get("branch_reason") or "")
-    co_san = str(state.get("refusal") or "").strip()
+    available = str(state.get("refusal") or "").strip()
     return {
         "outcome": Outcome.ABSTAINED.value,
         "branch_signal": BranchSignal.EMPTY.value,
         "branch": "",
         # Câu từ chối dựng sẵn ở bước trước (tỉnh khác, mã không tồn tại) nói đúng điều người
         # dùng đã hỏi; câu từ chối chung không làm được điều đó.
-        "refusal": co_san or loi_tu_choi(ly_do),
+        "refusal": available or refusal_reason(ly_do),
     }
 
 
-async def node_hoi_lai(state: AgentState) -> dict[str, Any]:
+async def node_clarify(state: AgentState) -> dict[str, Any]:
     """Bước ⑥: hỏi lại để người dùng tự mô tả lại câu hỏi.
 
     Không có lựa chọn cũng vẫn là ``clarify`` — API trả câu hướng dẫn mô tả lại,
@@ -776,34 +779,34 @@ async def node_hoi_lai(state: AgentState) -> dict[str, Any]:
     return {
         "outcome": Outcome.CLARIFY.value,
         "branch_signal": BranchSignal.CLARIFY.value,
-        "clarify": _noi_dung_hoi_lai(state),
+        "clarify": _clarify_content(state),
     }
 
 
-async def node_ket_thuc(state: AgentState) -> dict[str, Any]:
+async def node_finish(state: AgentState) -> dict[str, Any]:
     """Bước ⑦: đổi tín hiệu của nhánh thành **kết cục**.
 
     Ba việc sau này bám vào đây: leo thang (13.11) đọc kết cục để quyết định thử nhánh khác;
     từ chối (13.10) đọc ``EMPTY``; sinh câu trả lời (13.13) chèn **trước** bước này.
     """
-    tin_hieu = str(state.get("branch_signal") or BranchSignal.OK.value)
+    signal = str(state.get("branch_signal") or BranchSignal.OK.value)
     try:
-        ket_cuc = KET_CUC[BranchSignal(tin_hieu)]
+        outcome = OUTCOME_BY_SIGNAL[BranchSignal(signal)]
     except (ValueError, KeyError):
-        ket_cuc = Outcome.ERROR
+        outcome = Outcome.ERROR
 
     patch: dict[str, Any] = {
-        "outcome": ket_cuc.value,
+        "outcome": outcome.value,
         "timings": dict(state.get("timings") or {}),
     }
-    if ket_cuc is Outcome.ABSTAINED and not str(state.get("refusal") or "").strip():
+    if outcome is Outcome.ABSTAINED and not str(state.get("refusal") or "").strip():
         # Nhánh kết luận "không có gì để trả lời" (ví dụ cổng từ chối chặn) mà chưa có câu từ
         # chối dựng sẵn. Không để trống: giao diện sẽ hiện khung rỗng, còn API phải tự bịa một
         # câu chung — hai chỗ nói hai kiểu.
-        patch["refusal"] = loi_tu_choi(str(state.get("branch_reason") or ""))
-    if ket_cuc is Outcome.CLARIFY:
-        hien_co = state.get("clarify") or {}
-        if not (hien_co.get("options") or []):
+        patch["refusal"] = refusal_reason(str(state.get("branch_reason") or ""))
+    if outcome is Outcome.CLARIFY:
+        existing_options = state.get("clarify") or {}
+        if not (existing_options.get("options") or []):
             alternatives = (state.get("resolution") or {}).get("alternatives") or []
             if alternatives:
                 patch["clarify"] = {
@@ -822,19 +825,19 @@ async def node_ket_thuc(state: AgentState) -> dict[str, Any]:
             # Hỏi lại không có lựa chọn vẫn là clarify: người dùng tự mô tả lại.
             # Không đổi thành abstained, vì API đã có câu hướng dẫn riêng cho clarify.
             patch["clarify"] = {"question": "", "options": []}
-        elif not hien_co.get("question"):
-            patch["clarify"] = _noi_dung_hoi_lai(state)
+        elif not existing_options.get("question"):
+            patch["clarify"] = _clarify_content(state)
 
     answered = answered_procedure(
         state.get("resolution") or {},
         state.get("grounded_procedure") or {},
         state.get("evidence") or [],
-        str(patch.get("outcome") or ket_cuc.value),
+        str(patch.get("outcome") or outcome.value),
     )
     if answered:
         patch["answered_procedure"] = answered
     elif (
-        str(patch.get("outcome") or ket_cuc.value) == Outcome.ANSWERED.value
+        str(patch.get("outcome") or outcome.value) == Outcome.ANSWERED.value
         and state.get("evidence")
         and any(
             str(task.get("intent") or "") == "FIND_PROCEDURE"
@@ -856,13 +859,13 @@ async def node_ket_thuc(state: AgentState) -> dict[str, Any]:
     return patch
 
 
-THUC_THI = "thuc_thi"
-SINH = "sinh"
-BO_SUNG_MUC = "bo_sung_muc"
+EXECUTE_NODE = "thuc_thi"
+GENERATE_NODE = "sinh"
+ENRICH_NODE = "bo_sung_muc"
 
 
 #: Câu từ chối đọc được theo mã lý do của planner/coverage.
-LOI_KE_HOACH = {
+PLAN_ERROR_NODE = {
     "UNSUPPORTED_OPERATION": (
         "Hệ thống chưa hỗ trợ phép so sánh hoặc xếp hạng thủ tục. "
         "Bạn có thể hỏi về hồ sơ, thời hạn, phí, cơ quan hoặc căn cứ pháp lý của một thủ tục."
@@ -905,7 +908,7 @@ def _plan_from_state(state: AgentState) -> planner.Plan:
     return planner.Plan(tasks=tasks, unsupported=list(data.get("unsupported") or []))
 
 
-async def node_thuc_thi(state: AgentState) -> dict[str, Any]:
+async def node_execute(state: AgentState) -> dict[str, Any]:
     """Bước ④: thực thi RetrievalPlan, tính coverage, quyết định kết cục.
 
     Đây là chỗ duy nhất biến task thành bằng chứng. Câu nhiều ý chạy song song; một nguồn lỗi
@@ -987,10 +990,10 @@ async def node_thuc_thi(state: AgentState) -> dict[str, Any]:
 
     if execution.failed_all:
         reason = "TOOL_UNAVAILABLE"
-        refusal = LOI_KE_HOACH[reason]
+        refusal = PLAN_ERROR_NODE[reason]
     elif unsupported_reasons:
         reason = sorted(unsupported_reasons)[0]
-        refusal = LOI_KE_HOACH.get(reason, LOI_KE_HOACH["INSUFFICIENT_EVIDENCE"])
+        refusal = PLAN_ERROR_NODE.get(reason, PLAN_ERROR_NODE["INSUFFICIENT_EVIDENCE"])
     else:
         empty_facets = [
             str(item.facet)
@@ -1036,7 +1039,7 @@ async def node_thuc_thi(state: AgentState) -> dict[str, Any]:
                 return patch
         else:
             reason = "INSUFFICIENT_EVIDENCE"
-            refusal = LOI_KE_HOACH[reason]
+            refusal = PLAN_ERROR_NODE[reason]
     patch.update(
         outcome=Outcome.ABSTAINED.value,
         branch_signal=BranchSignal.EMPTY.value,
@@ -1062,7 +1065,7 @@ def _answer_retry_note(issues: list[str]) -> str:
     for issue in issues:
         if issue.startswith("missing_covered_facet:"):
             facet = issue.split(":", 1)[1]
-            labels.append(answer.NHAN_KHIA_CANH.get(facet, facet))
+            labels.append(answer.FACET_LABELS.get(facet, facet))
         elif issue.startswith("unsupported_number:"):
             labels.append("số liệu không có trong ngữ cảnh")
         elif issue == "denies_available_evidence":
@@ -1094,10 +1097,10 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
     if state.get("skip_generate"):
         # Đường streaming: nơi gọi tự stream bước sinh ra ngoài, sinh ở đây là sinh hai lần.
         return {}
-    if not answer.dang_bat():
+    if not answer.is_enabled():
         return {"answer_error": "chưa cấu hình mô hình sinh câu trả lời"}
 
-    cau = str(state.get("original_question") or state.get("question") or "")
+    question = str(state.get("original_question") or state.get("question") or "")
     evidence = list(state["evidence"])
     thieu = list(state.get("thieu") or [])
     requests = list((state.get("question_frame") or {}).get("requests") or [])
@@ -1108,14 +1111,14 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
     total_ms = 0
     total_in = 0
     total_out = 0
-    ket_qua = None
+    result = None
     issues: list[str] = []
     retry_note = ""
 
     for attempt in range(1, MAX_ANSWER_ATTEMPTS + 1):
         try:
-            ket_qua = await answer.sinh(
-                cau,
+            result = await answer.sinh(
+                question,
                 evidence,
                 thieu=thieu,
                 requests=requests,
@@ -1132,7 +1135,7 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
                 MAX_ANSWER_ATTEMPTS,
                 exc.reason,
             )
-            if attempt == MAX_ANSWER_ATTEMPTS and ket_qua is None:
+            if attempt == MAX_ANSWER_ATTEMPTS and result is None:
                 return {
                     "answer_error": exc.reason,
                     "timings": {**dict(state.get("timings") or {}), "generate_ms": total_ms},
@@ -1140,11 +1143,11 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
                 }
             continue
 
-        total_ms += ket_qua.ms
-        total_in += ket_qua.tokens_in
-        total_out += ket_qua.tokens_out
+        total_ms += result.ms
+        total_in += result.tokens_in
+        total_out += result.tokens_out
         issues = answer.verify_contract(
-            ket_qua.text,
+            result.text,
             evidence,
             thieu=thieu,
             requests=requests,
@@ -1152,8 +1155,8 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
         )
         if not issues:
             return {
-                "answer": ket_qua.text,
-                "citations": list(ket_qua.citations),
+                "answer": result.text,
+                "citations": list(result.citations),
                 "answer_error": "",
                 "verification": {"status": "passed", "issues": []},
                 "timings": {
@@ -1200,7 +1203,7 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
                 "tokens": {"input": base_in + total_in, "output": base_out + total_out},
             }
 
-    if ket_qua is None:
+    if result is None:
         return {
             "answer_error": "không sinh được câu trả lời",
             "timings": {**dict(state.get("timings") or {}), "generate_ms": total_ms},
@@ -1208,8 +1211,8 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
         }
     logger.warning("Giữ câu trả lời LLM dù còn cảnh báo: %s", issues[:3])
     return {
-        "answer": ket_qua.text,
-        "citations": list(ket_qua.citations),
+        "answer": result.text,
+        "citations": list(result.citations),
         "answer_error": "",
         "verification": {
             "status": "issues",
@@ -1221,40 +1224,40 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
     }
 
 
-async def node_bo_sung_muc(state: AgentState) -> dict[str, Any]:
-    """Bước ③b: bổ sung mục còn thiếu cho câu nhiều ý (xem ``nodes.node_bo_sung_muc``)."""
-    return await nodes.node_bo_sung_muc(state)
+async def node_enrich_evidence(state: AgentState) -> dict[str, Any]:
+    """Bước ③b: bổ sung mục còn thiếu cho câu nhiều ý (xem ``nodes.node_enrich_evidence``)."""
+    return await nodes.node_enrich_evidence(state)
 
 
-def sau_khi_ket_thuc(state: AgentState) -> str:
+def after_finish(state: AgentState) -> str:
     """Còn khía cạnh nào chưa có dữ liệu thì bù, rồi mới sinh câu trả lời.
 
     Hỏi lại / từ chối / lỗi thì **không** bù: đã có câu nói riêng cho người dùng, thêm ngữ
     cảnh không làm nó đúng hơn.
     """
     if str(state.get("outcome") or "") != Outcome.ANSWERED.value:
-        return SINH
+        return GENERATE_NODE
     if state.get("coverage"):
         # Executor đã chạy đúng các task của plan; bù thêm sẽ truy xuất lần hai.
-        return SINH
-    if nodes.khia_canh_con_thieu(state):
-        return BO_SUNG_MUC
-    return SINH
+        return GENERATE_NODE
+    if nodes.missing_facets(state):
+        return ENRICH_NODE
+    return GENERATE_NODE
 
 
 # ── Cạnh rẽ nhánh ────────────────────────────────────────────────────────
 
 
-def sau_khi_neo(state: AgentState) -> str:
+def after_anchor(state: AgentState) -> str:
     """Có neo rồi, hay là câu thống kê, thì khỏi nhúng; còn lại phải nhúng để tra đệm."""
     if str(state.get("outcome") or "") == Outcome.ABSTAINED.value:
         # ``neo`` đã kết luận ngoài phạm vi (tỉnh khác / mã không tồn tại) và dựng sẵn câu
         # từ chối. Đi thẳng tới đó — nhúng hay gọi router lúc này chỉ tốn tiền mà không đổi
         # được kết luận.
-        return TU_CHOI
+        return REFUSE_NODE
     if state.get("codes") or state.get("documents"):
         return ROUTER
-    if state.get("entity") and resolve.do_thi_tra_loi_duoc_bang_thuc_the(
+    if state.get("entity") and resolve.graph_can_answer_by_entity(
         str(state.get("question") or ""), state.get("entity")
     ):
         # Thực thể **đủ** để đồ thị trả lời (câu liệt kê theo cơ quan/cấp/lĩnh vực) → đi thẳng.
@@ -1265,17 +1268,17 @@ def sau_khi_neo(state: AgentState) -> str:
         return ROUTER  # đã biết là mơ hồ → hỏi lại, nhúng thêm không giúp gì
     if resolve.needs_no_anchor(str(state.get("question") or "")):
         return ROUTER
-    return DINH_DANH
+    return RESOLVE_NODE
 
 
-def sau_khi_router(state: AgentState) -> str:
+def after_router(state: AgentState) -> str:
     """Nhánh nào được chọn thì đi nhánh đó; thiếu vector thì nhúng bổ sung trước.
 
     Thứ tự kiểm quan trọng: **thiếu vector thì nhúng trước**, chứ không đi thẳng vào nhánh.
     Đi thẳng thì nhánh lai không có vector và trả 0 bằng chứng — trông như "không tìm thấy
     gì" trong khi thật ra là "chưa nhúng".
     """
-    nhanh = str(state.get("branch") or "")
+    branch = str(state.get("branch") or "")
     signal = str(state.get("branch_signal") or "")
     plan = state.get("plan") or {}
     tasks = plan.get("tasks") or []
@@ -1285,121 +1288,127 @@ def sau_khi_router(state: AgentState) -> str:
         for task in tasks
     )
     if has_count_task or plan.get("unsupported"):
-        return THUC_THI
+        return EXECUTE_NODE
     if signal == BranchSignal.CLARIFY.value:
-        return HOI_LAI
+        return CLARIFY_NODE
     if signal == BranchSignal.EMPTY.value:
-        return TU_CHOI
+        return REFUSE_NODE
     # Plan do semantic parser sinh thì executor là **đường chạy duy nhất**, kể cả khi plan
     # rỗng hoặc chỉ có ``unsupported``. Nếu để rơi về nhánh cũ, quyết định "không hỗ trợ"
     # của planner bị bỏ qua và Graph/Hybrid vẫn truy xuất.
     plan = state.get("plan") or {}
     if plan.get("tasks") or plan.get("unsupported"):
-        return THUC_THI
-    if nhanh in CAN_VECTOR and not state.get("vector_hash"):
-        return NHUNG_BO_SUNG
-    if nhanh in {b.value for b in CAC_NHANH}:
-        return nhanh
+        return EXECUTE_NODE
+    if branch in CAN_VECTOR and not state.get("vector_hash"):
+        return EMBED_MISSING_NODE
+    if branch in {b.value for b in BRANCHES}:
+        return branch
     # Không nhánh nào: phân biệt **hỏi lại** với **từ chối**. Hai chuyện khác nhau với người
     # dùng — "tôi không biết bạn hỏi thủ tục nào" khác "dữ liệu của tôi không có thứ đó".
-    return HOI_LAI
+    return CLARIFY_NODE
 
 
-def sau_khi_bo_sung(state: AgentState) -> str:
+def after_enrichment(state: AgentState) -> str:
     """Nhúng xong thì vào đúng nhánh đã chọn."""
-    nhanh = str(state.get("branch") or "")
+    branch = str(state.get("branch") or "")
     forced = str(state.get("force_branch") or "")
     if forced in {Branch.GRAPH.value, Branch.HYBRID.value}:
         return forced
-    return nhanh if nhanh in {b.value for b in CAC_NHANH} else HOI_LAI
+    return branch if branch in {b.value for b in BRANCHES} else CLARIFY_NODE
 
 
 # ── Dựng đồ thị ──────────────────────────────────────────────────────────
 
 
-def _dung_lai_ket_qua(state: AgentState) -> resolve.Resolution:
+def _rebuild_result(state: AgentState) -> resolve.Resolution:
     """Dựng lại kết quả định danh từ trạng thái — để gọi bảng quyết định.
 
     Router nhận :class:`Resolution` chứ không nhận trạng thái, vì nó được kiểm thử độc lập
     (việc 13.4). Hàm này là cầu nối duy nhất giữa hai kiểu dữ liệu.
     """
-    thong_tin = state.get("resolution") or {}
-    ket_qua = resolve.Resolution(question=str(state.get("question") or ""))
-    ket_qua.codes = list(state.get("codes") or [])
-    ket_qua.asked_codes = list(thong_tin.get("asked") or [])
-    ket_qua.documents = list(state.get("documents") or [])
-    ket_qua.entity = dict(state["entity"]) if state.get("entity") else None
-    ket_qua.entity_ambiguous = bool(state.get("entity_ambiguous"))
-    ket_qua.needs_antecedent = bool(state.get("needs_antecedent"))
-    ket_qua.dau_vet_vector = str(state.get("vector_hash") or "")
-    ket_qua.embedding_used = bool(state.get("embedding_used"))
-    ket_qua.procedure = ProcedureResolution(
-        code=str(thong_tin.get("code") or ""),
-        name=str(thong_tin.get("name") or ""),
-        method=str(thong_tin.get("method") or ""),
-        confidence=float(thong_tin.get("confidence") or 0.0),
-        ambiguous=bool(thong_tin.get("ambiguous")),
+    info = state.get("resolution") or {}
+    result = resolve.Resolution(question=str(state.get("question") or ""))
+    result.codes = list(state.get("codes") or [])
+    result.asked_codes = list(info.get("asked") or [])
+    result.documents = list(state.get("documents") or [])
+    result.entity = dict(state["entity"]) if state.get("entity") else None
+    result.entity_ambiguous = bool(state.get("entity_ambiguous"))
+    result.needs_antecedent = bool(state.get("needs_antecedent"))
+    result.dau_vet_vector = str(state.get("vector_hash") or "")
+    result.embedding_used = bool(state.get("embedding_used"))
+    result.procedure = ProcedureResolution(
+        code=str(info.get("code") or ""),
+        name=str(info.get("name") or ""),
+        method=str(info.get("method") or ""),
+        confidence=float(info.get("confidence") or 0.0),
+        ambiguous=bool(info.get("ambiguous")),
         alternatives=[
             (str(a.get("code") or ""), str(a.get("name") or ""), float(a.get("score") or 0.0))
-            for a in (thong_tin.get("alternatives") or [])
+            for a in (info.get("alternatives") or [])
         ],
-        note=str(thong_tin.get("note") or ""),
+        note=str(info.get("note") or ""),
     )
-    ket_qua.ma = ket_qua.codes[0] if ket_qua.codes else (ket_qua.procedure.code or "")
-    ket_qua.ten = ket_qua.procedure.name or ""
-    return ket_qua
+    result.ma = result.codes[0] if result.codes else (result.procedure.code or "")
+    result.ten = result.procedure.name or ""
+    return result
 
 
 def build_graph():
     """Dựng và biên dịch đồ thị. Trả về đối tượng chạy được (``ainvoke``)."""
-    do_thi = StateGraph(AgentState)
+    graph = StateGraph(AgentState)
 
-    do_thi.add_node(NEO, node_neo)
-    do_thi.add_node(DINH_DANH, node_dinh_danh)
-    do_thi.add_node(ROUTER, node_router)
-    do_thi.add_node(THUC_THI, node_thuc_thi)
-    do_thi.add_node(NHUNG_BO_SUNG, node_nhung_bo_sung)
-    do_thi.add_node(HOI_LAI, node_hoi_lai)
-    do_thi.add_node(TU_CHOI, node_tu_choi)
-    do_thi.add_node(KET_THUC, node_ket_thuc)
-    do_thi.add_node(SINH, node_sinh)
-    do_thi.add_node(BO_SUNG_MUC, node_bo_sung_muc)
-    for nhanh, buoc in nodes.NODES.items():
-        do_thi.add_node(nhanh, buoc)
+    graph.add_node(ANCHOR_NODE, node_neo)
+    graph.add_node(RESOLVE_NODE, node_resolve)
+    graph.add_node(ROUTER, node_router)
+    graph.add_node(EXECUTE_NODE, node_execute)
+    graph.add_node(EMBED_MISSING_NODE, node_embed_missing)
+    graph.add_node(CLARIFY_NODE, node_clarify)
+    graph.add_node(REFUSE_NODE, node_refuse)
+    graph.add_node(FINISH_NODE, node_finish)
+    graph.add_node(GENERATE_NODE, node_sinh)
+    graph.add_node(ENRICH_NODE, node_enrich_evidence)
+    for branch, step in nodes.NODES.items():
+        graph.add_node(branch, step)
 
-    do_thi.add_edge(START, NEO)
-    do_thi.add_conditional_edges(
-        NEO, sau_khi_neo, {ROUTER: ROUTER, DINH_DANH: DINH_DANH, TU_CHOI: TU_CHOI}
+    graph.add_edge(START, ANCHOR_NODE)
+    graph.add_conditional_edges(
+        ANCHOR_NODE,
+        after_anchor,
+        {ROUTER: ROUTER, RESOLVE_NODE: RESOLVE_NODE, REFUSE_NODE: REFUSE_NODE},
     )
     # Chỉ còn một đường: định danh xong thì giao cho router. Không còn nhánh rẽ nào ở đây —
     # kho câu hỏi thường gặp đã được gỡ khỏi luồng truy xuất.
-    do_thi.add_edge(DINH_DANH, ROUTER)
-    do_thi.add_conditional_edges(
+    graph.add_edge(RESOLVE_NODE, ROUTER)
+    graph.add_conditional_edges(
         ROUTER,
-        sau_khi_router,
+        after_router,
         {
-            **{b.value: b.value for b in CAC_NHANH},
-            NHUNG_BO_SUNG: NHUNG_BO_SUNG,
-            THUC_THI: THUC_THI,
-            HOI_LAI: HOI_LAI,
-            TU_CHOI: TU_CHOI,
+            **{b.value: b.value for b in BRANCHES},
+            EMBED_MISSING_NODE: EMBED_MISSING_NODE,
+            EXECUTE_NODE: EXECUTE_NODE,
+            CLARIFY_NODE: CLARIFY_NODE,
+            REFUSE_NODE: REFUSE_NODE,
         },
     )
-    do_thi.add_conditional_edges(
-        NHUNG_BO_SUNG,
-        sau_khi_bo_sung,
-        {**{b.value: b.value for b in CAC_NHANH}, HOI_LAI: HOI_LAI},
+    graph.add_conditional_edges(
+        EMBED_MISSING_NODE,
+        after_enrichment,
+        {**{b.value: b.value for b in BRANCHES}, CLARIFY_NODE: CLARIFY_NODE},
     )
-    for nhanh in CAC_NHANH:
-        do_thi.add_edge(nhanh.value, KET_THUC)
-    do_thi.add_edge(THUC_THI, KET_THUC)
-    do_thi.add_edge(HOI_LAI, KET_THUC)
-    do_thi.add_edge(TU_CHOI, KET_THUC)
-    do_thi.add_conditional_edges(KET_THUC, sau_khi_ket_thuc, {SINH: SINH, BO_SUNG_MUC: BO_SUNG_MUC})
-    do_thi.add_edge(BO_SUNG_MUC, SINH)
-    do_thi.add_edge(SINH, END)
+    for branch in BRANCHES:
+        graph.add_edge(branch.value, FINISH_NODE)
+    graph.add_edge(EXECUTE_NODE, FINISH_NODE)
+    graph.add_edge(CLARIFY_NODE, FINISH_NODE)
+    graph.add_edge(REFUSE_NODE, FINISH_NODE)
+    graph.add_conditional_edges(
+        FINISH_NODE,
+        after_finish,
+        {GENERATE_NODE: GENERATE_NODE, ENRICH_NODE: ENRICH_NODE},
+    )
+    graph.add_edge(ENRICH_NODE, GENERATE_NODE)
+    graph.add_edge(GENERATE_NODE, END)
 
-    return do_thi.compile()
+    return graph.compile()
 
 
 #: Đồ thị dùng chung. Biên dịch một lần ở lần import đầu tiên.

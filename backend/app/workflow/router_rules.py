@@ -115,12 +115,12 @@ class RouterDecision:
     cached: bool = False
 
     @property
-    def can_chay(self) -> bool:
+    def should_run(self) -> bool:
         """Có nhánh để chạy hay phải hỏi lại trước."""
         return bool(self.branch)
 
 
-def _nhanh(branch: Branch, reason: str, *, confident: bool = True) -> RouterDecision:
+def _branch(branch: Branch, reason: str, *, confident: bool = True) -> RouterDecision:
     return RouterDecision(
         branch=branch.value,
         signal=BranchSignal.OK.value,
@@ -130,7 +130,7 @@ def _nhanh(branch: Branch, reason: str, *, confident: bool = True) -> RouterDeci
     )
 
 
-def _hoi_lai(reason: str, question: str, options: list[ClarifyOption]) -> RouterDecision:
+def _clarify(reason: str, question: str, options: list[ClarifyOption]) -> RouterDecision:
     return RouterDecision(
         branch="",
         signal=BranchSignal.CLARIFY.value,
@@ -150,16 +150,16 @@ def _entity_match(entity: dict[str, str] | None) -> EntityMatch | None:
     )
 
 
-def _phuong_an_van_ban(documents: list[str]) -> list[ClarifyOption]:
+def _document_option(documents: list[str]) -> list[ClarifyOption]:
     """Mỗi văn bản cùng khớp thành một lựa chọn để người dùng chọn."""
     return [ClarifyOption(value=ma, label=ma, hint="văn bản pháp lý") for ma in documents[:5]]
 
 
-def _phuong_an_thu_tuc(resolution: Resolution) -> list[ClarifyOption]:
+def _procedure_option(resolution: Resolution) -> list[ClarifyOption]:
     """Mỗi thủ tục cùng khớp thành một lựa chọn."""
     return [
-        ClarifyOption(value=ma, label=(ten or ma), hint=f"mã {ma}")
-        for ma, ten, _diem in resolution.procedure.alternatives[:5]
+        ClarifyOption(value=ma, label=(name or ma), hint=f"mã {ma}")
+        for ma, name, _score in resolution.procedure.alternatives[:5]
     ]
 
 
@@ -169,7 +169,7 @@ def decide(resolution: Resolution, *, question: str | None = None) -> RouterDeci
     Nhận :class:`~backend.app.rag.resolve.Resolution` thay vì trạng thái workflow, để kiểm
     thử được trước khi đồ thị tồn tại (việc 13.6).
     """
-    cau = question if question is not None else resolution.question
+    question = question if question is not None else resolution.question
 
     # ── Dòng 0: đại từ chỉ định không có tiền ngữ → hỏi lại ──────────────
     #
@@ -177,90 +177,90 @@ def decide(resolution: Resolution, *, question: str | None = None) -> RouterDeci
     # câu *"Thủ tục này cần những giấy tờ nào?"* từng bị gán cho thủ tục hôn nhân và trả 51
     # đoạn văn về hôn nhân. Hỏi lại là câu trả lời duy nhất đúng.
     if resolution.needs_antecedent:
-        return _hoi_lai(
+        return _clarify(
             "câu dùng đại từ chỉ định nhưng không nêu thủ tục nào trước đó",
             "Bạn muốn hỏi thủ tục nào? Hãy cho tôi mã hoặc tên thủ tục.",
             [],
         )
 
     # ── Dòng 1: câu nội dung luôn đi tìm kiếm lai ────────────────────────
-    if graph_query.is_content_question(cau):
-        return _nhanh(
+    if graph_query.is_content_question(question):
+        return _branch(
             Branch.HYBRID,
             "câu hỏi thuộc nhóm nội dung (hồ sơ / phí / thời hạn / trình tự)",
         )
 
     # ── Dòng 2–4: đã có mã thủ tục ───────────────────────────────────────
     if resolution.ma:
-        return _theo_ma(resolution, cau)
+        return _by_code(resolution, question)
 
     # ── Dòng 5: nhiều văn bản cùng khớp → hỏi lại ────────────────────────
     if len(resolution.documents) > 1:
-        return _hoi_lai(
+        return _clarify(
             f"có {len(resolution.documents)} văn bản pháp lý cùng khớp",
             "Bạn muốn hỏi văn bản nào?",
-            _phuong_an_van_ban(resolution.documents),
+            _document_option(resolution.documents),
         )
 
     # ── Dòng 6: nhiều thực thể cùng khớp → hỏi lại ───────────────────────
     if resolution.entity_ambiguous:
-        return _hoi_lai(
+        return _clarify(
             "có nhiều thực thể cùng khớp",
             "Bạn muốn hỏi giá trị nào?",
             [],
         )
 
     # ── Dòng 7: khớp một loại quan hệ nhờ văn bản / thực thể / thống kê ──
-    spec = _khop_quan_he(resolution, cau)
+    spec = _match_relation(resolution, question)
     if spec is not None:
-        return _nhanh(
+        return _branch(
             Branch.GRAPH,
             f"khớp loại quan hệ **{spec.title}** (không cần mã thủ tục)",
         )
 
     # ── Dòng 9: nhiều thủ tục cùng khớp tên → hỏi lại ────────────────────
     if resolution.procedure.ambiguous:
-        return _hoi_lai(
+        return _clarify(
             "có nhiều thủ tục cùng khớp tên",
             "Bạn muốn hỏi thủ tục nào?",
-            _phuong_an_thu_tuc(resolution),
+            _procedure_option(resolution),
         )
 
     # ── Dòng 10: không xác định được gì ──────────────────────────────────
-    return _nhanh(
+    return _branch(
         Branch.HYBRID,
         "không khớp loại quan hệ nào — để tìm kiếm lai trả lời",
         confident=False,
     )
 
 
-def _theo_ma(resolution: Resolution, cau: str) -> RouterDecision:
+def _by_code(resolution: Resolution, question: str) -> RouterDecision:
     """Dòng 2–4: đã có mã thủ tục (nêu trực tiếp, hoặc tìm được theo tên)."""
-    nguon = "mã nêu trực tiếp" if resolution.codes else "mã tìm được theo tên"
+    source = "mã nêu trực tiếp" if resolution.codes else "mã tìm được theo tên"
 
-    spec = _khop_quan_he(resolution, cau)
+    spec = _match_relation(resolution, question)
     if spec is not None:
-        return _nhanh(
+        return _branch(
             Branch.GRAPH,
-            f"{nguon}; khớp loại quan hệ **{spec.title}**",
+            f"{source}; khớp loại quan hệ **{spec.title}**",
         )
 
-    if any(graph_query.has_phrase(cau, x) for x in METADATA_SIGNALS):
-        return _nhanh(
+    if any(graph_query.has_phrase(question, x) for x in METADATA_SIGNALS):
+        return _branch(
             Branch.FACT_LOOKUP,
-            f"{nguon}; hỏi thông tin định danh của thủ tục",
+            f"{source}; hỏi thông tin định danh của thủ tục",
         )
 
-    return _nhanh(
+    return _branch(
         Branch.HYBRID,
-        f"{nguon}; không khớp loại quan hệ nào nên để tìm kiếm lai",
+        f"{source}; không khớp loại quan hệ nào nên để tìm kiếm lai",
     )
 
 
-def _khop_quan_he(resolution: Resolution, cau: str) -> graph_query.IntentSpec | None:
+def _match_relation(resolution: Resolution, question: str) -> graph_query.IntentSpec | None:
     """Loại quan hệ đầu tiên mà câu hỏi khớp, với những gì đã định danh được."""
     specs = graph_query.classify_all(
-        cau,
+        question,
         has_code=bool(resolution.ma),
         has_document=bool(resolution.documents),
         entity=_entity_match(resolution.entity),
@@ -281,12 +281,12 @@ def decide_all(resolution: Resolution, *, question: str | None = None) -> list[s
     Không dùng để chạy: chỉ ``decide`` mới chọn một nhánh. Hàm này để bước leo thang biết
     nhánh nào còn đáng thử sau khi nhánh đầu không trả lời được.
     """
-    cau = question if question is not None else resolution.question
+    question = question if question is not None else resolution.question
     ra: list[str] = []
-    if graph_query.is_content_question(cau):
+    if graph_query.is_content_question(question):
         return [Branch.HYBRID.value]
 
-    if _khop_quan_he(resolution, cau) is not None:
+    if _match_relation(resolution, question) is not None:
         ra.append(Branch.GRAPH.value)
     if resolution.ma:
         ra.append(Branch.FACT_LOOKUP.value)

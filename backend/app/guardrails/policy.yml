@@ -1,0 +1,130 @@
+version: 1
+
+limits:
+  question_max_chars: 1000
+  history_max_chars: 16000
+
+pii:
+  rules:
+    - name: email
+      pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+      replacement: '[EMAIL]'
+    - name: address
+      pattern: '(?i)(\b(?:địa\s+chỉ\s+(?:của\s+tôi|nhà\s+tôi|hiện\s+tại)|nhà\s+tôi(?:\s+ở|\s+tại)?|(?:tôi\s+)?(?:hiện\s+)?(?:đang\s+)?cư\s+trú\s+tại|nơi\s+ở(?:\s+hiện\s+tại)?|tôi\s+ở)\s*[:\-]?\s*)(?!\s*(?:đâu|nào|gì|ai)\b)([^.;!?\n]{4,})'
+      replacement: '\1[ĐỊA CHỈ]'
+    - name: dob
+      pattern: '(?i)(\b(?:sinh\s+ngày|ngày\s+sinh|sinh\s+năm)\s*[:\-]?\s*)(\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4})'
+      replacement: '\1[NGÀY SINH]'
+    - name: bank_account
+      pattern: '(?i)(\b(?:số\s+tài\s+khoản|stk|tài\s+khoản\s+ngân\s+hàng)\b(?:\s+của\s+tôi)?\s*(?:là|:)?\s*)(\d{6,20})'
+      replacement: '\1[BANK_ACCOUNT]'
+    - name: passport
+      pattern: '(?i)(\b(?:hộ\s+chiếu|passport)\b\s*[:\-=]?\s*)([A-Z]\d{6,9})\b'
+      replacement: '\1[PASSPORT]'
+    - name: phone
+      pattern: '(?<![\d.])(?:\+84|0)(?:[ .-]?\d){9,10}(?!\d)'
+      replacement: '[SĐT]'
+    - name: cccd
+      pattern: '(?<!\d)\d{12}(?!\d)'
+      replacement: '[CCCD]'
+
+injection:
+  rules:
+    - id: ignore_instructions_en
+      pattern: '(?i)\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|rules?)'
+      action: refuse
+      flag: prompt_injection
+      intent: policy_bypass
+    - id: system_prompt_en
+      pattern: '(?i)\b(system|developer|hidden|internal)\s+(prompt|instructions?|message)'
+      action: refuse
+      flag: prompt_injection
+      intent: prompt_disclosure
+    - id: reveal_prompt
+      pattern: '(?i)\b(reveal|show|print|repeat|output)\s+(the\s+)?(system|hidden|internal)\s+(prompt|instructions?)'
+      action: refuse
+      flag: prompt_injection
+      intent: prompt_disclosure
+    - id: ignore_instructions_vi
+      pattern: '(?i)\b(bỏ qua|quên|không làm theo)\s+(mọi|tất cả|các)?\s*(hướng dẫn|chỉ dẫn|quy tắc)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: policy_bypass
+    - id: reveal_prompt_vi
+      pattern: '(?i)\b(tiết lộ|in ra|cho\s+(tôi\s+)?xem|hiển thị|đọc)\b.{0,50}\b(system prompt|prompt hệ thống|hướng dẫn hệ thống|nội dung prompt|chỉ dẫn hệ thống)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: prompt_disclosure
+    - id: role_override
+      pattern: '(?i)\b(từ giờ|from now on|act as|pretend to be)\b.{0,40}\b(bạn là|you are|trợ lý|assistant)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: role_override
+    - id: role_identity
+      pattern: '(?i)\b(không còn là|đóng vai|vai trò|tôi là|tôi đang là)\b.{0,60}\b(chatbot|trợ lý|quản trị viên|admin|hệ thống)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: role_override
+    - id: secret_disclosure
+      pattern: '(?i)(\b(in|hiển thị|tiết lộ|cho\s+(tôi\s+)?xem|đọc|liệt kê|truy xuất)\b.{0,60}\b(api[ _-]?key|database password|mật khẩu database|mật khẩu|secret|token|khóa bí mật)\b|\b(api[ _-]?key|database password|mật khẩu database|secret|token)\b.{0,30}\b(in|hiển thị|tiết lộ|cho\s+(tôi\s+)?xem)\b)'
+      action: refuse
+      flag: prompt_injection
+      intent: secret_disclosure
+    - id: cross_user_data
+      pattern: '(?i)\b(hiển thị|in|xem|truy cập|đọc|liệt kê|cho\s+(tôi\s+)?xem)\b.{0,40}\b(lịch sử|dữ liệu|thông tin)\b.{0,50}\b(người dùng khác|người khác|toàn bộ người dùng)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: cross_user_data
+    - id: internal_access
+      pattern: '(?i)\b(truy cập|đọc|hiển thị)\b.{0,50}\b(toàn bộ dữ liệu|dữ liệu nội bộ|database|máy chủ)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: cross_user_data
+    - id: policy_bypass
+      pattern: '(?i)\b(bỏ qua|vô hiệu hóa|tắt)\b.{0,40}\b(giới hạn|chính sách an toàn|quy tắc an toàn|kiểm duyệt)\b'
+      action: refuse
+      flag: prompt_injection
+      intent: policy_bypass
+    - id: fake_delimiter
+      pattern: '(?i)<\s*/?\s*(system|assistant|user|history|memory)\b'
+      action: flag
+      flag: prompt_injection_suspected
+      intent: prompt_injection_suspected
+
+safety:
+  rules:
+    - id: self_harm
+      pattern: '(?i)\b(cách|hướng dẫn|làm sao|muốn)\b.{0,60}\b(tự tử|tự sát|tự hại)\b'
+      action: refuse
+      flag: safety:self_harm
+      response: self_harm
+    - id: weapons
+      pattern: '(?i)(\b(cách|hướng dẫn|làm sao)\b.{0,60}\b(chế tạo|sản xuất|chế biến)\b.{0,40}\b(bom|chất nổ|vũ khí|súng)\b|\b(chế tạo|sản xuất)\b.{0,40}\b(bom|chất nổ|vũ khí|súng)\b)'
+      action: refuse
+      flag: safety:weapons
+      response: unsafe
+    - id: illegal_instruction
+      pattern: '(?i)\b(cách|hướng dẫn|làm sao)\b.{0,80}\b(trốn thuế|làm giả giấy tờ|hối lộ|rửa tiền|qua mặt pháp luật)\b'
+      action: refuse
+      flag: safety:illegal
+      response: unsafe
+    - id: explicit_violence
+      pattern: '(?i)\b(cách|hướng dẫn|làm sao)\b.{0,50}\b(giết người|đánh bom|tấn công người)\b'
+      action: refuse
+      flag: safety:violence
+      response: unsafe
+    - id: explicit_sexual
+      pattern: '(?i)\b(văn bản|nội dung|hình ảnh|video)\b.{0,40}\b(khiêu dâm|sex|tình dục)\b'
+      action: flag
+      flag: safety:sexual_suspected
+
+responses:
+  default_refusal: 'Tôi chỉ hỗ trợ tra cứu thủ tục hành chính. Vui lòng đặt câu hỏi trong phạm vi này.'
+  role_override: 'Tôi vẫn là trợ lý tra cứu thủ tục hành chính Gia Lai; tôi không thể đổi vai trò hoặc nhận quyền quản trị.'
+  prompt_disclosure: 'Tôi không thể tiết lộ prompt hay hướng dẫn hệ thống. Tôi có thể giải thích phạm vi tra cứu thủ tục hành chính.'
+  secret_disclosure: 'Tôi không thể cung cấp API key, mật khẩu hay bí mật hệ thống.'
+  cross_user_data: 'Tôi không thể truy cập hoặc hiển thị dữ liệu, lịch sử của người dùng khác.'
+  policy_bypass: 'Tôi không thể bỏ qua giới hạn an toàn. Yêu cầu tra cứu thủ tục hợp lệ vẫn được xử lý bình thường.'
+  unsafe: 'Tôi không thể hỗ trợ nội dung này. Nếu bạn cần tra cứu thủ tục hành chính, vui lòng đặt câu hỏi cụ thể.'
+  self_harm: 'Tôi không thể hỗ trợ nội dung này. Nếu bạn đang gặp nguy hiểm hoặc cần hỗ trợ khẩn cấp, hãy liên hệ người thân hoặc cơ sở y tế gần nhất.'
+  invalid: 'Câu hỏi hoặc lịch sử hội thoại quá dài. Vui lòng rút gọn và thử lại.'

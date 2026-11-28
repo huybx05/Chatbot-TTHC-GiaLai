@@ -46,7 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_time_cases_procedure
 """
 
 
-def doc_ma() -> list[str]:
+def load_procedure_codes() -> list[str]:
     with engine.connect() as conn:
         return [
             str(row[0])
@@ -54,13 +54,13 @@ def doc_ma() -> list[str]:
         ]
 
 
-def tim_file(code: str) -> str | None:
+def find_json_file(code: str) -> str | None:
     found = glob.glob(str(JSON_DIR / "**" / f"{code}.json"), recursive=True)
     return found[0] if found else None
 
 
-def doc_ca(code: str) -> list[tuple[float | None, str, str]]:
-    path = tim_file(code)
+def load_time_cases(code: str) -> list[tuple[float | None, str, str]]:
+    path = find_json_file(code)
     if not path:
         return []
     data = json.load(open(path, encoding="utf-8"))
@@ -68,10 +68,10 @@ def doc_ca(code: str) -> list[tuple[float | None, str, str]]:
     for item in (data.get("thoi_han") or {}).get("muc_chi_tiet") or []:
         if not isinstance(item, dict):
             continue
-        gia_tri = item.get("gia_tri")
+        value = item.get("gia_tri")
         rows.append(
             (
-                float(gia_tri) if isinstance(gia_tri, (int, float)) else None,
+                float(value) if isinstance(value, (int, float)) else None,
                 str(item.get("don_vi") or ""),
                 " ".join(str(item.get("dieu_kien") or "").split()),
             )
@@ -79,12 +79,12 @@ def doc_ca(code: str) -> list[tuple[float | None, str, str]]:
     return rows
 
 
-def ap_dung(rows: list[tuple[str, float | None, str, str]]) -> None:
+def apply_time_cases(rows: list[tuple[str, float | None, str, str]]) -> None:
     with engine.begin() as conn:
-        for cau in [c.strip() for c in DDL.split(";") if c.strip()]:
-            conn.execute(text(cau))
+        for statement in [c.strip() for c in DDL.split(";") if c.strip()]:
+            conn.execute(text(statement))
         conn.execute(text("DELETE FROM procedure_time_cases"))
-        for code, gia_tri, don_vi, dieu_kien in rows:
+        for code, value, unit, condition in rows:
             conn.execute(
                 text(
                     "INSERT INTO procedure_time_cases(procedure_code, gia_tri, don_vi, dieu_kien) "
@@ -92,9 +92,9 @@ def ap_dung(rows: list[tuple[str, float | None, str, str]]) -> None:
                 ),
                 {
                     "code": code,
-                    "gia_tri": gia_tri,
-                    "don_vi": don_vi,
-                    "dieu_kien": dieu_kien,
+                    "gia_tri": value,
+                    "don_vi": unit,
+                    "dieu_kien": condition,
                 },
             )
 
@@ -108,18 +108,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("chọn một trong --dry-run hoặc --apply")
 
     all_rows: list[tuple[str, float | None, str, str]] = []
-    for code in doc_ma():
-        for gia_tri, don_vi, dieu_kien in doc_ca(code):
-            all_rows.append((code, gia_tri, don_vi, dieu_kien))
+    for code in load_procedure_codes():
+        for value, unit, condition in load_time_cases(code):
+            all_rows.append((code, value, unit, condition))
 
-    print(f"Thủ tục: {len(doc_ma())} | mốc thời hạn: {len(all_rows)}")
-    for code, gia_tri, don_vi, dieu_kien in all_rows[:12]:
-        print(f"  {code} | {gia_tri} {don_vi} | {dieu_kien[:80]}")
+    print(f"Thủ tục: {len(load_procedure_codes())} | mốc thời hạn: {len(all_rows)}")
+    for code, value, unit, condition in all_rows[:12]:
+        print(f"  {code} | {value} {unit} | {condition[:80]}")
     if len(all_rows) > 12:
         print(f"  ... và {len(all_rows) - 12} mốc khác")
 
     if args.apply:
-        ap_dung(all_rows)
+        apply_time_cases(all_rows)
         print("Đã ghi bảng procedure_time_cases.")
     else:
         print("Chưa ghi DB. Chạy lại với --apply.")

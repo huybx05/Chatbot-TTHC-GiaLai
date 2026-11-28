@@ -40,6 +40,10 @@ from backend.app.api.guest_sessions import resolve_guest_session, touch_guest_se
 from backend.app.auth.dependencies import OptionalUser
 from backend.app.config import settings
 from backend.app.documents import repository
+from backend.app.guardrails import GuardAction, GuardResult, guard_input
+from backend.app.guardrails.output import guard_citations, guard_output
+from backend.app.guardrails.safety import RiskAssessment, assess_risk, refusal_for
+from backend.app.guardrails.trace import log_decision, log_risk
 from backend.app.memory.rewriter import rewrite_question_with_memory
 from backend.app.memory.service import (
     empty_memory,
@@ -327,12 +331,16 @@ def _faq_chat_response(
         else []
     )
     documents = (
-        _file_mau(code)
+        _load_form_files(code)
         if code and str(faq.get("intent") or "") == "required_documents"
         else []
     )
+    faq_answer = guard_output(str(faq["answer"]))
+    if faq_answer.flags:
+        logger.info("Output guard flags=%s", ",".join(faq_answer.flags))
+
     return ChatResponse(
-        answer=str(faq["answer"]),
+        answer=faq_answer.text,
         citations=citations,
         documents=documents,
         procedure=(
@@ -569,15 +577,15 @@ class _ResetableMemory(dict[str, object]):
         limiter.reset()
 
 
-_luot_goi: _ResetableMemory = _ResetableMemory()
+_rate_limit_memory: _ResetableMemory = _ResetableMemory()
 
 
-def _ip(yeu_cau: Request) -> str:
+def _ip(request: Request) -> str:
     """IP thật của người gọi; không tin header nếu không đến từ proxy."""
-    return client_ip(yeu_cau) or "unknown"
+    return client_ip(request) or "unknown"
 
 
-def _kiem_tan_suat(ip: str, *, skip: bool = False) -> None:
+def _check_rate_limit(ip: str, *, skip: bool = False) -> None:
     """Ném 429 nếu IP đã hỏi quá nhiều trong một phút.
 
     Dùng limiter chung: Redis khi có ``REDIS_URL``, fallback in-memory khi local.
@@ -603,36 +611,36 @@ def _kiem_tan_suat(ip: str, *, skip: bool = False) -> None:
 _cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 
-def _khoa_cache(question: str) -> str:
+def _cache_key(question: str) -> str:
     """Khoá theo **câu đã chuẩn hoá**: hoa/thường và khoảng trắng thừa không tạo mục mới."""
-    chuan = " ".join(question.lower().split())
-    return hashlib.sha256(chuan.encode("utf-8")).hexdigest()[:32]
+    normalized = " ".join(question.lower().split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
 
 
-def _lay_cache(khoa: str) -> dict[str, Any] | None:
+def _get_cached_response(cache_key: str) -> dict[str, Any] | None:
     if CACHE_TTL_S <= 0:
         return None
-    muc = _cache.get(khoa)
-    if muc is None:
+    entry = _cache.get(cache_key)
+    if entry is None:
         return None
-    het_han, du_lieu = muc
-    if time.monotonic() > het_han:
-        _cache.pop(khoa, None)
+    expires_at, payload = entry
+    if time.monotonic() > expires_at:
+        _cache.pop(cache_key, None)
         return None
-    _cache.move_to_end(khoa)
-    return du_lieu
+    _cache.move_to_end(cache_key)
+    return payload
 
 
-def _cat_cache(khoa: str, du_lieu: dict[str, Any]) -> None:
+def _cache_response(cache_key: str, payload: dict[str, Any]) -> None:
     if CACHE_TTL_S <= 0:
         return
-    _cache[khoa] = (time.monotonic() + CACHE_TTL_S, du_lieu)
-    _cache.move_to_end(khoa)
+    _cache[cache_key] = (time.monotonic() + CACHE_TTL_S, payload)
+    _cache.move_to_end(cache_key)
     while len(_cache) > CACHE_MAX:
         _cache.popitem(last=False)
 
 
-def xoa_cache() -> None:
+def clear_cache() -> None:
     """Xoá cache — dùng cho bài kiểm và khi cần đo lại từ đầu."""
     _cache.clear()
 
@@ -642,7 +650,7 @@ def xoa_cache() -> None:
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def _trich_dan(item: dict[str, Any]) -> CitationResponse:
+def _to_citation(item: dict[str, Any]) -> CitationResponse:
     code = str(item.get("procedure_code") or "").strip()
     name = str(item.get("procedure_name") or "").strip()
     document = str(item.get("document_code") or "").strip()
@@ -656,8 +664,8 @@ def _trich_dan(item: dict[str, Any]) -> CitationResponse:
     )
 
 
-def _gop_nguon(
-    items: list[dict[str, Any]], *, ma_thu_tuc: str = ""
+def _merge_citations(
+    items: list[dict[str, Any]], *, procedure_code: str = ""
 ) -> list[CitationResponse]:
     """Gộp nguồn trùng, chỉ giữ nguồn của **thủ tục đã trả lời**, cắt còn :data:`MAX_CITATIONS`.
 
@@ -669,26 +677,26 @@ def _gop_nguon(
       lĩnh vực), và để nguyên thì câu trả lời về ATTP lại kèm nguồn về đăng ký đất đai. Đo
       được đúng ca đó: 3 nguồn, 2 nguồn thuộc thủ tục khác.
     """
-    if ma_thu_tuc:
-        cung_ma = [x for x in items if str(x.get("procedure_code") or "") == ma_thu_tuc]
-        if cung_ma:
-            items = cung_ma
+    if procedure_code:
+        same_procedure = [x for x in items if str(x.get("procedure_code") or "") == procedure_code]
+        if same_procedure:
+            items = same_procedure
 
     ra: list[CitationResponse] = []
-    da_co: set[str] = set()
+    seen: set[str] = set()
     for item in items:
-        trich = _trich_dan(item)
-        khoa = trich.url or trich.title
-        if khoa in da_co:
+        citation = _to_citation(item)
+        cache_key = citation.url or citation.title
+        if cache_key in seen:
             continue
-        da_co.add(khoa)
-        ra.append(trich)
+        seen.add(cache_key)
+        ra.append(citation)
         if len(ra) >= MAX_CITATIONS:
             break
     return ra
 
 
-def _lua_chon(clarify: dict[str, Any]) -> list[ClarifyOptionResponse]:
+def _to_clarify_options(clarify: dict[str, Any]) -> list[ClarifyOptionResponse]:
     ra: list[ClarifyOptionResponse] = []
     for option in clarify.get("options") or []:
         if not isinstance(option, dict):
@@ -715,7 +723,7 @@ def _status(outcome: str) -> Literal["answered", "clarify", "abstained"]:
     return "abstained"
 
 
-def _co_ho_so(coverage: list[dict[str, Any]]) -> bool:
+def _has_required_documents(coverage: list[dict[str, Any]]) -> bool:
     """Câu trả lời có phủ facet thành phần hồ sơ hay không."""
     return any(
         isinstance(item, dict)
@@ -736,7 +744,7 @@ def _case_orders(result: dict[str, Any]) -> set[int]:
     }
 
 
-def _file_mau(
+def _load_form_files(
     code: str,
     *,
     case_orders: set[int] | None = None,
@@ -802,13 +810,13 @@ def _coverage_facets(result: dict[str, Any]) -> list[str]:
     return values
 
 
-def _dung_phan_hoi(result: dict[str, Any]) -> ChatResponse:
+def _build_response(result: dict[str, Any]) -> ChatResponse:
     """Đổi kết quả luồng thành phản hồi công khai. Không gọi mô hình, không chạm mạng."""
     outcome = str(result.get("outcome") or "")
     status = _status(outcome)
 
     clarify = dict(result.get("clarify") or {})
-    options = _lua_chon(clarify)
+    options = _to_clarify_options(clarify)
 
     if status == "clarify":
         # Người dùng tự mô tả lại; không đưa danh sách thủ tục dễ gây hiểu nhầm.
@@ -834,13 +842,13 @@ def _dung_phan_hoi(result: dict[str, Any]) -> ChatResponse:
     marker_ids = set(_FILE_MARKER.findall(answer))
     case_orders = _case_orders(result)
     documents = (
-        _file_mau(
+        _load_form_files(
             code,
             case_orders=case_orders or None,
             file_ids=marker_ids or None,
         )
         if status == "answered"
-        and _co_ho_so(list(result.get("coverage") or []))
+        and _has_required_documents(list(result.get("coverage") or []))
         else []
     )
 
@@ -857,9 +865,18 @@ def _dung_phan_hoi(result: dict[str, Any]) -> ChatResponse:
         if isinstance(item, dict) and str(item.get("content") or "").strip()
     ]
 
+    output = guard_output(answer)
+    if output.flags:
+        logger.info("Output guard flags=%s", ",".join(output.flags))
+    answer = output.text
+    citations = guard_citations(
+        list(result.get("citations") or []),
+        procedure_code=code,
+    )
+
     return ChatResponse(
         answer=answer,
-        citations=_gop_nguon(list(result.get("citations") or []), ma_thu_tuc=code),
+        citations=_merge_citations(citations, procedure_code=code),
         contexts=contexts,
         procedure=(
             ProcedureSummary(procedure_code=code, procedure_name=name or code)
@@ -874,6 +891,96 @@ def _dung_phan_hoi(result: dict[str, Any]) -> ChatResponse:
     )
 
 
+def _apply_input_guard(payload: ChatRequest, *, source: str = "chat") -> GuardResult:
+    """Normalize/redact the request before memory, persistence, or retrieval."""
+    result = guard_input(
+        payload.question,
+        (turn.content for turn in payload.history),
+    )
+    log_decision(result, source=source)
+    if result.action is GuardAction.INVALID:
+        raise HTTPException(
+            status_code=422,
+            detail=result.refusal or "Câu hỏi hoặc lịch sử hội thoại không hợp lệ.",
+        )
+    payload.question = result.question
+    for turn, content in zip(payload.history, result.history, strict=True):
+        turn.content = content
+    if result.flags:
+        logger.info(
+            "Input guard action=%s flags=%s",
+            result.action.value,
+            ",".join(result.flags),
+        )
+    return result
+
+
+def _guard_chat_response(result: GuardResult) -> ChatResponse:
+    return ChatResponse(
+        answer=result.refusal,
+        citations=[],
+        contexts=[],
+        procedure=None,
+        documents=[],
+        status="abstained",
+        abstained=True,
+        options=[],
+        coverage=[],
+    )
+
+
+async def _assess_safety(question: str, *, source: str) -> RiskAssessment:
+    risk = await assess_risk(question)
+    if risk.harmful:
+        log_risk(risk, source=source, question=question)
+    return risk
+
+
+def _risk_guard_result(risk: RiskAssessment, question: str) -> GuardResult:
+    return GuardResult(
+        action=GuardAction.REFUSE,
+        question=question,
+        history=(),
+        flags=(f"safety:{risk.category}",),
+        intents=(risk.category,),
+        reason="safety_assessment",
+        refusal=refusal_for(risk),
+    )
+
+
+def _append_guard_note(response: ChatResponse, note: str) -> ChatResponse:
+    """Gắn lời từ chối đúng phần injection vào câu trả lời hợp lệ."""
+    if note and response.answer.strip():
+        response.answer = f"{response.answer.rstrip()}\n\n{note}"
+    return response
+
+
+def _blocked_stream_response(result: GuardResult) -> StreamingResponse:
+    async def generate() -> AsyncIterator[str]:
+        yield _sse_event("start", {"question": result.question})
+        yield _sse_event(
+            "meta",
+            {
+                "status": "abstained",
+                "procedure": None,
+                "citations": [],
+                "options": [],
+                "documents": [],
+                "cached": False,
+            },
+        )
+        yield _sse_event(
+            "done",
+            {"answer": result.refusal, "streamed": False, "message_id": None},
+        )
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     payload: ChatRequest,
@@ -885,10 +992,19 @@ async def chat(
     from backend.app.rag import retrieval
 
     started_at = time.perf_counter()
-    _kiem_tan_suat(
+    _check_rate_limit(
         _ip(request),
         skip=bool(getattr(request.state, "evaluation_mode", False)),
     )
+    guard = _apply_input_guard(payload, source="chat")
+    if guard.action is GuardAction.REFUSE:
+        return _guard_chat_response(guard)
+    guard_note = (
+        guard.refusal if guard.action is GuardAction.PARTIAL_REFUSE else ""
+    )
+    risk = await _assess_safety(payload.question, source="chat")
+    if risk.harmful:
+        return _guard_chat_response(_risk_guard_result(risk, payload.question))
     memory = await _load_request_memory(payload, user, request)
     guest_id = getattr(request.state, "guest_session_id", None)
     memory_bound = payload.session_id is not None or bool(payload.history)
@@ -902,18 +1018,21 @@ async def chat(
     )
 
     if faq is not None:
-        phan_hoi = _faq_chat_response(
-            faq,
-            exclude_question=payload.question,
-            previous_questions=_previous_questions(memory, payload),
+        response = _append_guard_note(
+            _faq_chat_response(
+                faq,
+                exclude_question=payload.question,
+                previous_questions=_previous_questions(memory, payload),
+            ),
+            guard_note,
         )
         saved_assistant = await _persist_message(
             payload,
             user,
             role="assistant",
-            content=phan_hoi.answer,
+            content=response.answer,
             metadata=_assistant_metadata(
-                phan_hoi,
+                response,
                 source=faq_source,
                 total_ms=_elapsed_ms(started_at),
                 streamed=False,
@@ -922,12 +1041,12 @@ async def chat(
         )
         if saved_assistant:
             _queue_memory_summary(background_tasks, payload, user)
-        return phan_hoi
+        return response
 
-    khoa = _khoa_cache(payload.question)
-    da_co = _lay_cache(khoa) if not memory_bound and not evaluation_mode else None
-    if da_co is not None:
-        return ChatResponse(**da_co)
+    cache_key = _cache_key(payload.question)
+    seen = _get_cached_response(cache_key) if not memory_bound and not evaluation_mode else None
+    if seen is not None:
+        return _append_guard_note(ChatResponse(**seen), guard_note)
 
     rewrite = await rewrite_question_with_memory(payload.question, memory)
     retrieval_question = rewrite.retrieval_question
@@ -937,7 +1056,7 @@ async def chat(
     if payload.faq_id is None:
         global_faq = await find_global_faq(retrieval_question)
         if global_faq is not None:
-            phan_hoi = _faq_chat_response(
+            response = _faq_chat_response(
                 global_faq,
                 exclude_question=payload.question,
                 previous_questions=_previous_questions(memory, payload),
@@ -946,9 +1065,9 @@ async def chat(
                 payload,
                 user,
                 role="assistant",
-                content=phan_hoi.answer,
+                content=response.answer,
                 metadata=_assistant_metadata(
-                    phan_hoi,
+                    response,
                     source="faq_global",
                     total_ms=_elapsed_ms(started_at),
                     streamed=False,
@@ -957,7 +1076,7 @@ async def chat(
             )
             if saved_assistant:
                 _queue_memory_summary(background_tasks, payload, user)
-            return phan_hoi
+            return response
 
     memory_anchor = (
         rewrite.anchor.to_dict()
@@ -979,18 +1098,21 @@ async def chat(
     result = _apply_social_answer(_attach_preferred_name(result))
     if payload.session_id is not None and str(result.get("preferred_name") or "").strip():
         await save_preferred_name(payload.session_id, str(result["preferred_name"]))
-    phan_hoi = _with_suggestions(
-        result,
-        _dung_phan_hoi(result),
-        previous_questions=_previous_questions(memory, payload),
+    response = _append_guard_note(
+        _with_suggestions(
+            result,
+            _build_response(result),
+            previous_questions=_previous_questions(memory, payload),
+        ),
+        guard_note,
     )
     saved_assistant = await _persist_message(
         payload,
         user,
         role="assistant",
-        content=phan_hoi.answer,
+        content=response.answer,
         metadata=_assistant_metadata(
-            phan_hoi,
+            response,
             source=_answer_source(result),
             social_intent=str(result.get("social_intent") or ""),
             total_ms=_elapsed_ms(started_at),
@@ -1000,9 +1122,9 @@ async def chat(
     )
     if saved_assistant:
         _queue_memory_summary(background_tasks, payload, user)
-    if not memory_bound and not evaluation_mode and phan_hoi.status == "answered":
-        _cat_cache(khoa, phan_hoi.model_dump())
-    return phan_hoi
+    if not memory_bound and not evaluation_mode and response.status == "answered":
+        _cache_response(cache_key, response.model_dump())
+    return response
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1010,9 +1132,9 @@ async def chat(
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def _su_kien(event: str, du_lieu: dict[str, Any]) -> str:
+def _sse_event(event: str, payload: dict[str, Any]) -> str:
     """Một khung SSE. ``ensure_ascii=False`` để tiếng Việt không bị \\uXXXX."""
-    return f"event: {event}\ndata: {json.dumps(du_lieu, ensure_ascii=False)}\n\n"
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 #: Kích thước một mẩu khi **phát lại** câu trả lời đã lưu.
@@ -1020,32 +1142,33 @@ def _su_kien(event: str, du_lieu: dict[str, Any]) -> str:
 #: Câu trả lời cache không cần "stream" vì đã có sẵn, nhưng người dùng vẫn phải thấy nó chạy
 #: như câu mới — nếu hiện một cục thì hai đường trông khác nhau, và người dùng tưởng câu cache
 #: bị lỗi. Cắt theo **từ** để không chẻ đôi một từ hay một cụm in đậm.
-CAT_MAU = 40
+STREAM_CHUNK_SIZE = 40
 
 
-def _cat_mau(van_ban: str, *, co: int = CAT_MAU) -> list[str]:
-    """Cắt văn bản thành các mẩu ~``co`` ký tự, cắt ở ranh giới từ."""
-    mau: list[str] = []
-    hien = ""
-    for tu in van_ban.split(" "):
-        ung_vien = f"{hien} {tu}".strip()
-        if len(ung_vien) > co and hien:
-            mau.append(hien + " ")
-            hien = tu
+def _split_chunks(text: str, *, chunk_size: int = STREAM_CHUNK_SIZE) -> list[str]:
+    """Cắt văn bản thành các mẩu ~``chunk_size`` ký tự, cắt ở ranh giới từ."""
+    chunk: list[str] = []
+    visible = ""
+    for tu in text.split(" "):
+        candidate = f"{visible} {tu}".strip()
+        if len(candidate) > chunk_size and visible:
+            chunk.append(visible + " ")
+            visible = tu
         else:
-            hien = ung_vien
-    if hien:
-        mau.append(hien)
-    return mau
+            visible = candidate
+    if visible:
+        chunk.append(visible)
+    return chunk
 
 
-async def _phat_stream(
+async def _stream_response(
     question: str,
-    ket_qua: dict[str, Any],
+    result: dict[str, Any],
     *,
     save_assistant: Callable[[ChatResponse], Awaitable[str | None]] | None = None,
     started_at: float | None = None,
     previous_questions: list[str] | None = None,
+    guard_note: str = "",
 ) -> AsyncIterator[str]:
     """Phát câu trả lời theo từng mẩu.
 
@@ -1061,96 +1184,105 @@ async def _phat_stream(
     """
     from backend.app.workflow import answer as sinh
 
-    phan_hoi = _dung_phan_hoi(ket_qua)
-    se_stream = phan_hoi.status == "answered" and bool(ket_qua.get("evidence"))
-    yield _su_kien(
+    response = _build_response(result)
+    se_stream = response.status == "answered" and bool(result.get("evidence"))
+    if guard_note and not se_stream:
+        response = _append_guard_note(response, guard_note)
+    yield _sse_event(
         "meta",
         {
-            "status": phan_hoi.status,
-            "procedure": phan_hoi.procedure.model_dump() if phan_hoi.procedure else None,
-            "citations": [c.model_dump() for c in phan_hoi.citations],
-            "options": [o.model_dump() for o in phan_hoi.options],
+            "status": response.status,
+            "procedure": response.procedure.model_dump() if response.procedure else None,
+            "citations": [c.model_dump() for c in response.citations],
+            "options": [o.model_dump() for o in response.options],
             # Khi đã có evidence, file mẫu chỉ được chốt sau khi model viết marker.
             # Gửi toàn bộ file của case ở đây sẽ khiến UI hiện 3 file trong khi câu trả lời
             # chỉ nhắc 2 mẫu.
-            "documents": [] if se_stream else [d.model_dump() for d in phan_hoi.documents],
+            "documents": [] if se_stream else [d.model_dump() for d in response.documents],
             # Để phía client và bộ đo phân biệt được câu trả lời thật với câu phát lại.
             "cached": False,
         },
     )
 
     if not se_stream:
-        message_id = await save_assistant(phan_hoi) if save_assistant is not None else None
-        yield _su_kien(
+        message_id = await save_assistant(response) if save_assistant is not None else None
+        yield _sse_event(
             "done",
             {
-                "answer": phan_hoi.answer,
+                "answer": response.answer,
                 "streamed": False,
                 "message_id": message_id,
             },
         )
         return
 
-    gom: list[str] = []
+    accumulated: list[str] = []
     stream_started = time.perf_counter()
     try:
-        async for mau in sinh.sinh_stream(
+        async for chunk in sinh.sinh_stream(
             question,
-            list(ket_qua["evidence"]),
-            thieu=list(ket_qua.get("thieu") or []),
-            requests=list((ket_qua.get("question_frame") or {}).get("requests") or []),
-            coverage=list(ket_qua.get("coverage") or []),
-            preferred_name=str((ket_qua.get("memory") or {}).get("preferred_name") or ""),
+            list(result["evidence"]),
+            thieu=list(result.get("thieu") or []),
+            requests=list((result.get("question_frame") or {}).get("requests") or []),
+            coverage=list(result.get("coverage") or []),
+            preferred_name=str((result.get("memory") or {}).get("preferred_name") or ""),
         ):
-            if started_at is not None and "ttft_ms" not in ket_qua:
-                ket_qua["ttft_ms"] = _elapsed_ms(started_at)
-            gom.append(mau)
-            yield _su_kien("delta", {"text": mau})
+            if started_at is not None and "ttft_ms" not in result:
+                result["ttft_ms"] = _elapsed_ms(started_at)
+            accumulated.append(chunk)
+            yield _sse_event("delta", {"text": chunk})
     except sinh.AnswerError as exc:
         # Ghi lý do vào kết quả để trace cuối lượt thấy được lỗi sinh câu trả lời.
-        ket_qua["error"] = f"answer_error: {exc.reason}"
-        ket_qua.setdefault("timings", {})["generate_ms"] = int(
+        result["error"] = f"answer_error: {exc.reason}"
+        result.setdefault("timings", {})["generate_ms"] = int(
             (time.perf_counter() - stream_started) * 1000
         )
         # Chưa phát được mẩu nào → có câu trả lời dự phòng (từ chối) thay vì khung trống.
-        if not gom:
-            yield _su_kien("done", {"answer": phan_hoi.answer, "streamed": False})
+        if not accumulated:
+            yield _sse_event("done", {"answer": response.answer, "streamed": False})
         else:
-            yield _su_kien("error", {"message": exc.reason, "partial": "".join(gom)})
+            yield _sse_event("error", {"message": exc.reason, "partial": "".join(accumulated)})
         return
 
-    ket_qua.setdefault("timings", {})["generate_ms"] = int(
+    result.setdefault("timings", {})["generate_ms"] = int(
         (time.perf_counter() - stream_started) * 1000
     )
-    day_du = "".join(gom).strip()
-    ket_qua["total_ms"] = _elapsed_ms(started_at) if started_at is not None else None
-    # Ghi lại vào kết quả để nơi gọi cache **đúng nội dung đã stream**, không phải bản rỗng.
-    ket_qua["answer"] = day_du or phan_hoi.answer
+    day_du = "".join(accumulated).strip()
+    result["total_ms"] = _elapsed_ms(started_at) if started_at is not None else None
+    if guard_note:
+        note = f"\n\n{guard_note}"
+        yield _sse_event("delta", {"text": note})
+        day_du = f"{day_du}{note}".strip()
+    # Lớp cuối: che PII/bỏ URL/nhãn nội bộ trước khi chốt ``done`` và cache.
+    output = guard_output(day_du or response.answer)
+    if output.flags:
+        logger.info("Output guard flags=%s", ",".join(output.flags))
+    result["answer"] = output.text
     # Kiểm chứng hậu sinh: stream không thể viết lại, nhưng vẫn ghi lại để monitoring/cache thấy
     # câu nào mô hình phủ nhận bằng chứng hoặc bỏ sót ý.
     covered_facets = [
         str(item.get("facet") or "")
-        for item in (ket_qua.get("coverage") or [])
+        for item in (result.get("coverage") or [])
         if str(item.get("status") or "") == "covered" and item.get("facet")
     ]
     issues = sinh.verify_contract(
-        ket_qua["answer"],
-        list(ket_qua["evidence"]),
-        thieu=list(ket_qua.get("thieu") or []),
+        result["answer"],
+        list(result["evidence"]),
+        thieu=list(result.get("thieu") or []),
         covered_facets=covered_facets,
-        requests=list((ket_qua.get("question_frame") or {}).get("requests") or []),
-        coverage=list(ket_qua.get("coverage") or []),
+        requests=list((result.get("question_frame") or {}).get("requests") or []),
+        coverage=list(result.get("coverage") or []),
     )
-    ket_qua["verification"] = {"status": "ok" if not issues else "issues", "issues": issues}
+    result["verification"] = {"status": "ok" if not issues else "issues", "issues": issues}
     if issues:
         logger.warning("Kiểm chứng câu trả lời stream có vấn đề: %s", issues)
     final = _with_suggestions(
-        ket_qua,
-        _dung_phan_hoi(ket_qua),
+        result,
+        _build_response(result),
         previous_questions=previous_questions or [],
     )
     message_id = await save_assistant(final) if save_assistant is not None else None
-    yield _su_kien(
+    yield _sse_event(
         "meta",
         {
             "status": final.status,
@@ -1164,9 +1296,9 @@ async def _phat_stream(
             "suggestions": [item.model_dump() for item in final.suggestions],
         },
     )
-    yield _su_kien(
+    yield _sse_event(
         "done",
-        {"answer": ket_qua["answer"], "streamed": True, "message_id": message_id},
+        {"answer": result["answer"], "streamed": True, "message_id": message_id},
     )
 
 
@@ -1185,10 +1317,19 @@ async def chat_stream(
     from backend.app.rag import retrieval
 
     started_at = time.perf_counter()
-    _kiem_tan_suat(
+    _check_rate_limit(
         _ip(request),
         skip=bool(getattr(request.state, "evaluation_mode", False)),
     )
+    guard = _apply_input_guard(payload, source="chat_stream")
+    if guard.action is GuardAction.REFUSE:
+        return _blocked_stream_response(guard)
+    guard_note = (
+        guard.refusal if guard.action is GuardAction.PARTIAL_REFUSE else ""
+    )
+    risk = await _assess_safety(payload.question, source="chat_stream")
+    if risk.harmful:
+        return _blocked_stream_response(_risk_guard_result(risk, payload.question))
     memory = await _load_request_memory(payload, user, request)
     guest_id = getattr(request.state, "guest_session_id", None)
     memory_bound = payload.session_id is not None or bool(payload.history)
@@ -1202,12 +1343,15 @@ async def chat_stream(
     )
 
     if faq is not None:
-        phan_hoi = _faq_chat_response(
-            faq,
-            exclude_question=payload.question,
-            previous_questions=_previous_questions(memory, payload),
+        response = _append_guard_note(
+            _faq_chat_response(
+                faq,
+                exclude_question=payload.question,
+                previous_questions=_previous_questions(memory, payload),
+            ),
+            guard_note,
         )
-        answer = phan_hoi.answer
+        answer = response.answer
         # FAQ là câu trả lời đã có sẵn: lưu trước khi phát meta để có message_id
         # cho like/dislike, giống câu trả lời do mô hình sinh.
         saved_message_id = await _persist_message(
@@ -1216,7 +1360,7 @@ async def chat_stream(
             role="assistant",
             content=answer,
             metadata=_assistant_metadata(
-                phan_hoi,
+                response,
                 source=faq_source,
                 total_ms=_elapsed_ms(started_at),
                 streamed=False,
@@ -1226,45 +1370,45 @@ async def chat_stream(
         if saved_message_id:
             _queue_memory_summary(background_tasks, payload, user)
 
-        async def _phat_faq() -> AsyncIterator[str]:
-            yield _su_kien("start", {"question": payload.question})
-            yield _su_kien(
+        async def _stream_faq() -> AsyncIterator[str]:
+            yield _sse_event("start", {"question": payload.question})
+            yield _sse_event(
                 "meta",
                 {
                     "status": "answered",
                     "procedure": (
-                        phan_hoi.procedure.model_dump() if phan_hoi.procedure else None
+                        response.procedure.model_dump() if response.procedure else None
                     ),
-                    "citations": [c.model_dump() for c in phan_hoi.citations],
+                    "citations": [c.model_dump() for c in response.citations],
                     "options": [],
-                    "documents": [d.model_dump() for d in phan_hoi.documents],
+                    "documents": [d.model_dump() for d in response.documents],
                     "cached": False,
                     "message_id": saved_message_id,
                     "source": faq_source,
                     "suggestions": [
-                        item.model_dump() for item in phan_hoi.suggestions
+                        item.model_dump() for item in response.suggestions
                     ],
                 },
             )
-            for manh in _cat_mau(answer):
-                yield _su_kien("delta", {"text": manh})
-            yield _su_kien(
+            for piece in _split_chunks(answer):
+                yield _sse_event("delta", {"text": piece})
+            yield _sse_event(
                 "done",
                 {"answer": answer, "streamed": True, "message_id": saved_message_id},
             )
 
         return StreamingResponse(
-            _phat_faq(),
+            _stream_faq(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             background=background_tasks,
         )
 
-    khoa = _khoa_cache(payload.question)
-    da_co = _lay_cache(khoa) if not memory_bound and not evaluation_mode else None
-    if da_co is not None:
-        async def _phat_lai() -> AsyncIterator[str]:
-            cached_response = ChatResponse(**da_co)
+    cache_key = _cache_key(payload.question)
+    seen = _get_cached_response(cache_key) if not memory_bound and not evaluation_mode else None
+    if seen is not None:
+        async def _replay_stream() -> AsyncIterator[str]:
+            cached_response = _append_guard_note(ChatResponse(**seen), guard_note)
             cached_message_id = await _persist_message(
                 payload,
                 user,
@@ -1279,45 +1423,45 @@ async def chat_stream(
                 guest_session_id=guest_id,
             )
             # Cùng hình dạng sự kiện với đường chạy thật, để client không phải xử lý hai kiểu.
-            yield _su_kien("start", {"question": payload.question})
-            yield _su_kien(
+            yield _sse_event("start", {"question": payload.question})
+            yield _sse_event(
                 "meta",
                 {
                     **{
-                        k: da_co[k]
+                        k: seen[k]
                         for k in ("status", "procedure", "citations", "options")
                     },
-                    "documents": da_co.get("documents") or [],
-                    "suggestions": da_co.get("suggestions") or [],
+                    "documents": seen.get("documents") or [],
+                    "suggestions": seen.get("suggestions") or [],
                     "cached": True,
                     "message_id": cached_message_id,
                 },
             )
             # Phát lại thành từng mẩu: câu cache phải **trông** giống câu mới. Không có mô
             # hình nào chạy ở đây — chỉ cắt chuỗi đã lưu, nên chi phí bằng 0.
-            for manh in _cat_mau(str(da_co.get("answer") or "")):
-                yield _su_kien("delta", {"text": manh})
-            yield _su_kien(
+            for piece in _split_chunks(cached_response.answer):
+                yield _sse_event("delta", {"text": piece})
+            yield _sse_event(
                 "done",
                 {
-                    "answer": da_co["answer"],
+                    "answer": cached_response.answer,
                     "streamed": True,
                     "message_id": cached_message_id,
                 },
             )
 
         return StreamingResponse(
-            _phat_lai(),
+            _replay_stream(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    async def _phat() -> AsyncIterator[str]:
+    async def _stream_answer() -> AsyncIterator[str]:
         # Mở luồng **trước** khi tra cứu. Nếu chạy đồ thị trước rồi mới trả ``StreamingResponse``
         # thì byte đầu tiên phải chờ trọn 5–7 giây — đúng thứ streaming sinh ra để tránh. Đo
         # được: mẩu đầu về sau 6,7 s, trong khi bản này bắt đầu ngay.
-        yield _su_kien("start", {"question": payload.question})
-        bat_dau = time.perf_counter()
+        yield _sse_event("start", {"question": payload.question})
+        started_at = time.perf_counter()
 
         rewrite = await rewrite_question_with_memory(payload.question, memory)
         retrieval_question = rewrite.retrieval_question
@@ -1327,19 +1471,22 @@ async def chat_stream(
         if payload.faq_id is None:
             global_faq = await find_global_faq(retrieval_question)
             if global_faq is not None:
-                phan_hoi = _faq_chat_response(
-                    global_faq,
-                    exclude_question=payload.question,
-                    previous_questions=_previous_questions(memory, payload),
+                response = _append_guard_note(
+                    _faq_chat_response(
+                        global_faq,
+                        exclude_question=payload.question,
+                        previous_questions=_previous_questions(memory, payload),
+                    ),
+                    guard_note,
                 )
-                answer = phan_hoi.answer
+                answer = response.answer
                 saved_message_id = await _persist_message(
                     payload,
                     user,
                     role="assistant",
                     content=answer,
                     metadata=_assistant_metadata(
-                        phan_hoi,
+                        response,
                         source="faq_global",
                         total_ms=_elapsed_ms(started_at),
                         streamed=False,
@@ -1348,29 +1495,29 @@ async def chat_stream(
                 )
                 if saved_message_id:
                     _queue_memory_summary(background_tasks, payload, user)
-                yield _su_kien(
+                yield _sse_event(
                     "meta",
                     {
                         "status": "answered",
                         "procedure": (
-                            phan_hoi.procedure.model_dump()
-                            if phan_hoi.procedure
+                            response.procedure.model_dump()
+                            if response.procedure
                             else None
                         ),
-                        "citations": [c.model_dump() for c in phan_hoi.citations],
+                        "citations": [c.model_dump() for c in response.citations],
                         "options": [],
-                        "documents": [d.model_dump() for d in phan_hoi.documents],
+                        "documents": [d.model_dump() for d in response.documents],
                         "cached": False,
                         "message_id": saved_message_id,
                         "source": "faq_global",
                         "suggestions": [
-                            item.model_dump() for item in phan_hoi.suggestions
+                            item.model_dump() for item in response.suggestions
                         ],
                     },
                 )
-                for manh in _cat_mau(answer):
-                    yield _su_kien("delta", {"text": manh})
-                yield _su_kien(
+                for piece in _split_chunks(answer):
+                    yield _sse_event("delta", {"text": piece})
+                yield _sse_event(
                     "done",
                     {
                         "answer": answer,
@@ -1396,22 +1543,22 @@ async def chat_stream(
         }
         if memory_anchor is not None:
             retrieve_kwargs["memory_anchor"] = memory_anchor
-        ket_qua = await retrieval.retrieve(retrieval_question, **retrieve_kwargs)
-        if str(ket_qua.get("outcome") or "") == "error":
+        result = await retrieval.retrieve(retrieval_question, **retrieve_kwargs)
+        if str(result.get("outcome") or "") == "error":
             trace_log.append_from_state(
                 payload.question,
-                ket_qua,
-                ms=int((time.perf_counter() - bat_dau) * 1000),
+                result,
+                ms=int((time.perf_counter() - started_at) * 1000),
                 source="chat_stream",
                 phase="error",
-                error_detail=str(ket_qua.get("error") or ""),
+                error_detail=str(result.get("error") or ""),
             )
-            yield _su_kien("error", {"message": "Hệ thống chưa thể xử lý câu hỏi lúc này."})
+            yield _sse_event("error", {"message": "Hệ thống chưa thể xử lý câu hỏi lúc này."})
             return
 
-        ket_qua = _apply_social_answer(_attach_preferred_name(ket_qua))
-        if payload.session_id is not None and str(ket_qua.get("preferred_name") or "").strip():
-            await save_preferred_name(payload.session_id, str(ket_qua["preferred_name"]))
+        result = _apply_social_answer(_attach_preferred_name(result))
+        if payload.session_id is not None and str(result.get("preferred_name") or "").strip():
+            await save_preferred_name(payload.session_id, str(result["preferred_name"]))
         saved_message_id: str | None = None
 
         async def save_assistant(final: ChatResponse) -> str | None:
@@ -1424,46 +1571,47 @@ async def chat_stream(
                     content=final.answer,
                     metadata=_assistant_metadata(
                         final,
-                        source=_answer_source(ket_qua),
-                        social_intent=str(ket_qua.get("social_intent") or ""),
-                        ttft_ms=ket_qua.get("ttft_ms"),
+                        source=_answer_source(result),
+                        social_intent=str(result.get("social_intent") or ""),
+                        ttft_ms=result.get("ttft_ms"),
                         total_ms=_elapsed_ms(started_at),
-                        streamed=ket_qua.get("ttft_ms") is not None,
+                        streamed=result.get("ttft_ms") is not None,
                     ),
                     guest_session_id=guest_id,
                 )
             return saved_message_id
 
         try:
-            async for khung in _phat_stream(
+            async for khung in _stream_response(
                 payload.question,
-                ket_qua,
+                result,
                 save_assistant=save_assistant,
                 started_at=started_at,
                 previous_questions=_previous_questions(memory, payload),
+                guard_note=guard_note,
             ):
                 yield khung
         finally:
             # Fallback: câu hỏi lại/từ chối không đi qua nhánh stream sinh chữ,
             # nên vẫn phải lưu assistant message sau khi generator kết thúc.
             if saved_message_id is None:
-                await save_assistant(_dung_phan_hoi(ket_qua))
+                await save_assistant(_build_response(result))
             if saved_message_id:
                 _queue_memory_summary(background_tasks, payload, user)
         # Cache sau khi stream xong: câu lặp lại trả về ngay, không tốn lần sinh nữa.
         if not memory_bound and not evaluation_mode:
-            _cat_cache(khoa, _dung_phan_hoi(ket_qua).model_dump())
+            _cache_response(cache_key, _build_response(result).model_dump())
         # Ghi trace **sau khi stream xong** để có câu trả lời và kết quả kiểm chứng thật.
         trace_log.append_from_state(
             payload.question,
-            ket_qua,
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            result,
+            ms=int((time.perf_counter() - started_at) * 1000),
             source="chat_stream",
             phase="final",
         )
 
     return StreamingResponse(
-        _phat(),
+        _stream_answer(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         background=background_tasks,

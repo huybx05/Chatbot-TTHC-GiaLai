@@ -81,16 +81,16 @@ class Step:
     direction: str = "out"  #: ``out`` | ``in`` | ``both``
     optional: bool = False
 
-    def hop(self, nguon: str, dich: str, ten_canh: str) -> str:
+    def merge(self, source: str, target: str, edge_name: str) -> str:
         rel = ":" + "|".join(self.rels) if self.rels else ""
-        nhan = f":{self.label}" if self.label else ""
+        label_text = f":{self.label}" if self.label else ""
         if self.direction == "out":
-            return f"MATCH ({nguon})-[{ten_canh}{rel}]->({dich}{nhan})"
+            return f"MATCH ({source})-[{edge_name}{rel}]->({target}{label_text})"
         if self.direction == "both":
-            return f"MATCH ({nguon})-[{ten_canh}{rel}]-({dich}{nhan})"
+            return f"MATCH ({source})-[{edge_name}{rel}]-({target}{label_text})"
         # Chiều vào: mũi tên phải **bọc** quan hệ — ``(a)<-[e]-(b)``, không phải
         # ``(a)-[e]<-(b)`` (Cypher báo syntax error).
-        return f"MATCH ({nguon})<-[{ten_canh}{rel}]-({dich}{nhan})"
+        return f"MATCH ({source})<-[{edge_name}{rel}]-({target}{label_text})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,15 +142,15 @@ def _check(shape: Shape) -> None:
         raise ImportError(f"hình dạng lạ: {shape.kind!r}")
     if not 1 <= len(shape.steps) <= 2:
         raise ImportError(f"{shape.kind}: cần 1–2 bước, đang có {len(shape.steps)}")
-    for i, buoc in enumerate(shape.steps):
-        if buoc.label and buoc.label not in LABELS:
-            raise ImportError(f"{shape.kind}: nhãn lạ {buoc.label!r}")
-        for rel in buoc.rels:
+    for i, step in enumerate(shape.steps):
+        if step.label and step.label not in LABELS:
+            raise ImportError(f"{shape.kind}: nhãn lạ {step.label!r}")
+        for rel in step.rels:
             if rel not in EDGES:
                 raise ImportError(f"{shape.kind}: cạnh lạ {rel!r}")
-        if buoc.direction not in {"out", "in", "both"}:
-            raise ImportError(f"{shape.kind}: hướng lạ {buoc.direction!r}")
-        if buoc.optional and i == 0:
+        if step.direction not in {"out", "in", "both"}:
+            raise ImportError(f"{shape.kind}: hướng lạ {step.direction!r}")
+        if step.optional and i == 0:
             raise ImportError(f"{shape.kind}: bước đầu không được optional")
     if shape.filter is not None:
         if shape.filter.prop not in PROPS:
@@ -180,63 +180,68 @@ def _params(shape: Shape) -> set[str]:
 
 
 def _where(shape: Shape) -> list[str]:
-    dieu_kien: list[str] = []
+    conditions: list[str] = []
     if shape.filter is not None:
-        ten = shape.filter_param or "loc"
+        filter_param_name = shape.filter_param or "loc"
         if shape.filter.op == "contains":
-            dieu_kien.append(f"{shape.filter_var}.{shape.filter.prop} CONTAINS ${ten}")
+            conditions.append(
+                f"{shape.filter_var}.{shape.filter.prop} CONTAINS ${filter_param_name}"
+            )
         else:
-            dieu_kien.append(f"{shape.filter_var}.{shape.filter.prop} = ${ten}")
+            conditions.append(
+                f"{shape.filter_var}.{shape.filter.prop} = ${filter_param_name}"
+            )
     if shape.extra_where:
-        dieu_kien.append(shape.extra_where)
-    return dieu_kien
+        conditions.append(shape.extra_where)
+    return conditions
 
 
-def _ghep(shape: Shape, limit: int) -> str:
-    buoc1 = shape.steps[0]
-    co_buoc2 = len(shape.steps) == 2
-    dong: list[str] = []
+def _merge(shape: Shape, limit: int) -> str:
+    step1 = shape.steps[0]
+    has_second_step = len(shape.steps) == 2
+    lines: list[str] = []
 
     # ── MATCH ────────────────────────────────────────────────────────────
     # REVERSE **không** neo theo mã thủ tục: nó đi từ thực thể (văn bản / cơ quan /
     # lĩnh vực…) về danh sách thủ tục. Trước đây vẫn chèn ``key: $code`` nên Neo4j báo
     # thiếu tham số ``code`` và cả nhóm template này hỏng.
-    co_ma = shape.anchor_code and shape.kind != REVERSE
-    neo = " {run_id: $run_id, key: $code}" if co_ma else " {run_id: $run_id}"
-    dong.append(buoc1.hop(f"p:ThuTuc{neo}", "x", "e1"))
-    if co_buoc2:
-        buoc2 = shape.steps[1]
-        hop2 = buoc2.hop("x", "y", "e2")
-        if buoc2.optional:
-            hop2 = hop2.replace("MATCH", "OPTIONAL MATCH", 1)
-        dong.append(hop2)
+    has_code = shape.anchor_code and shape.kind != REVERSE
+    neo = " {run_id: $run_id, key: $code}" if has_code else " {run_id: $run_id}"
+    lines.append(step1.merge(f"p:ThuTuc{neo}", "x", "e1"))
+    if has_second_step:
+        step2 = shape.steps[1]
+        second_edge = step2.merge("x", "y", "e2")
+        if step2.optional:
+            second_edge = second_edge.replace("MATCH", "OPTIONAL MATCH", 1)
+        lines.append(second_edge)
 
     # ── WHERE (sau mọi MATCH) ────────────────────────────────────────────
-    dieu_kien = _where(shape)
-    if dieu_kien:
-        dong.append("WHERE " + " AND ".join(dieu_kien))
+    conditions = _where(shape)
+    if conditions:
+        lines.append("WHERE " + " AND ".join(conditions))
 
     # ── RETURN / WITH ────────────────────────────────────────────────────
     if shape.kind == AGGREGATE:
-        dong.append(
+        lines.append(
             f"WITH {shape.group_var} AS g, count(DISTINCT {shape.count_var}) AS {shape.count_alias}"
         )
-    bieu_thuc = [
-        (khoa, bieu.replace("__COUNT__", shape.count_alias)) for khoa, bieu in shape.returns
+    expressions = [
+        (key, expression.replace("__COUNT__", shape.count_alias))
+        for key, expression in shape.returns
     ]
-    dong.append("RETURN " + ", ".join(f"{b} AS {k}" for k, b in bieu_thuc))
+    lines.append("RETURN " + ", ".join(f"{b} AS {k}" for k, b in expressions))
 
     if shape.order_by:
-        dong.append("ORDER BY " + shape.order_by.replace("__COUNT__", shape.count_alias))
-    dong.append("LIMIT __LIMIT__")
+        lines.append("ORDER BY " + shape.order_by.replace("__COUNT__", shape.count_alias))
+    lines.append("LIMIT __LIMIT__")
 
-    return "\n        ".join(dong) + "\n    "
+    return "\n        ".join(lines) + "\n    "
 
 
 def build_shape(shape: Shape) -> str:
     """Sinh Cypher cho hình dạng. ``LIMIT`` để ``GraphQueryPlan`` thay sau (``__LIMIT__``)."""
     _check(shape)
-    return _ghep(shape, 0)
+    return _merge(shape, 0)
 
 
 def build_count(shape: Shape) -> str | None:
@@ -244,13 +249,13 @@ def build_count(shape: Shape) -> str | None:
     if not shape.count_total:
         return None
     _check(shape)
-    buoc1 = shape.steps[0]
-    dong = [buoc1.hop("p:ThuTuc {run_id: $run_id}", "x", "e1")]
-    dieu_kien = _where(shape)
-    if dieu_kien:
-        dong.append("WHERE " + " AND ".join(dieu_kien))
-    dong.append("RETURN count(DISTINCT p) AS n")
-    return "\n        ".join(dong) + "\n    "
+    step1 = shape.steps[0]
+    lines = [step1.merge("p:ThuTuc {run_id: $run_id}", "x", "e1")]
+    conditions = _where(shape)
+    if conditions:
+        lines.append("WHERE " + " AND ".join(conditions))
+    lines.append("RETURN count(DISTINCT p) AS n")
+    return "\n        ".join(lines) + "\n    "
 
 
 # ══════════════════════════════════════════════════════════════════════════

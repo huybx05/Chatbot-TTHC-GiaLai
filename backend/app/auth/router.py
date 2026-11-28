@@ -83,12 +83,12 @@ router = APIRouter(prefix="/auth", tags=["xác thực"])
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 #: Câu lỗi dùng CHUNG cho mọi kiểu thất bại. Xem điểm bảo mật (1).
-LOI_DANG_NHAP = "Tên đăng nhập hoặc mật khẩu không đúng."
+LOGIN_ERROR = "Tên đăng nhập hoặc mật khẩu không đúng."
 
 #: Chuỗi băm giả để nhánh "không thấy tài khoản" tốn thời gian tương đương nhánh thật.
 #: Sinh một lần ở cấp module — băm lại mỗi request cũng được, nhưng như vậy thì chính
 #: việc băm lại trở thành điểm khác biệt về thời gian.
-_HASH_GIA = hash_password("khong-bao-gio-khop-voi-mat-khau-nao")
+_DUMMY_HASH = hash_password("khong-bao-gio-khop-voi-mat-khau-nao")
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ def get_connection() -> Any:
 DBConn = Annotated[Connection, Depends(get_connection)]
 
 
-def _ghi_audit(
+def _write_audit(
     conn: Connection,
     *,
     user_id: int | None,
@@ -161,7 +161,7 @@ def _enforce_rate_limit(request: Request, scope: str, limit: int) -> None:
         )
 
 
-def _dat_cookie(response: Response, refresh_token: str) -> None:
+def _set_cookie(response: Response, refresh_token: str) -> None:
     """Gắn refresh token vào cookie ``httponly``. Xem điểm bảo mật (4)."""
     response.set_cookie(
         key="refresh_token",
@@ -176,7 +176,7 @@ def _dat_cookie(response: Response, refresh_token: str) -> None:
     )
 
 
-def _dat_session_cookie(response: Response, session_token: str) -> None:
+def _set_session_cookie(response: Response, session_token: str) -> None:
     """Cookie phiên opaque dùng cho mọi request từ trình duyệt."""
     response.set_cookie(
         key="session_id",
@@ -189,7 +189,7 @@ def _dat_session_cookie(response: Response, session_token: str) -> None:
     )
 
 
-def _xoa_session_cookie(response: Response) -> None:
+def _clear_session_cookie(response: Response) -> None:
     response.delete_cookie("session_id", path="/")
     response.delete_cookie("refresh_token", path="/api/v1/auth")
 
@@ -395,9 +395,9 @@ def register(
             detail="Tên đăng nhập đã được sử dụng.",
         ) from None
 
-    _dat_cookie(response, refresh_token)
-    _dat_session_cookie(response, refresh_token)
-    _ghi_audit(conn, user_id=user["id"], action="register", ip=_client_ip(request))
+    _set_cookie(response, refresh_token)
+    _set_session_cookie(response, refresh_token)
+    _write_audit(conn, user_id=user["id"], action="register", ip=_client_ip(request))
 
     return {
         "access_token": access_token,
@@ -460,7 +460,7 @@ def create_admin_user(
             detail="Tên đăng nhập đã được sử dụng.",
         ) from None
 
-    _ghi_audit(
+    _write_audit(
         conn,
         user_id=admin["id"],
         action="admin_user_created",
@@ -536,7 +536,7 @@ def update_admin_user(
             detail="Tên đăng nhập đã được sử dụng.",
         ) from None
 
-    _ghi_audit(
+    _write_audit(
         conn,
         user_id=admin["id"],
         action="admin_user_updated",
@@ -569,7 +569,7 @@ def delete_admin_user(
     conn.execute(text("DELETE FROM users WHERE id = :user_id"), {"user_id": user_id})
     conn.commit()
 
-    _ghi_audit(
+    _write_audit(
         conn,
         user_id=admin["id"],
         action="admin_user_deleted",
@@ -609,62 +609,65 @@ def login(
 
     # ── Không thấy tài khoản: vẫn băm để thời gian tương đương ──────────────
     if row is None:
-        verify_password(password, _HASH_GIA)
-        _ghi_audit(
+        verify_password(password, _DUMMY_HASH)
+        _write_audit(
             conn,
             user_id=None,
             action="login_failed",
             ip=_client_ip(request),
             detail={"reason": "no_such_user", "username": username},
         )
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOI_DANG_NHAP)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOGIN_ERROR)
 
     # ── Tài khoản đang bị khoá tạm thời ─────────────────────────────────────
     if row.locked_until is not None:
         from datetime import UTC, datetime
 
         if row.locked_until > datetime.now(UTC):
-            con_lai = int((row.locked_until - datetime.now(UTC)).total_seconds() // 60) + 1
-            _ghi_audit(conn, user_id=row.id, action="login_locked", ip=_client_ip(request))
+            remaining_minutes = (
+                int((row.locked_until - datetime.now(UTC)).total_seconds() // 60) + 1
+            )
+            _write_audit(conn, user_id=row.id, action="login_locked", ip=_client_ip(request))
             raise HTTPException(
                 status.HTTP_423_LOCKED,
                 detail=(
-                    f"Tài khoản tạm khoá do đăng nhập sai nhiều lần. Thử lại sau {con_lai} phút."
+                    "Tài khoản tạm khoá do đăng nhập sai nhiều lần. "
+                    f"Thử lại sau {remaining_minutes} phút."
                 ),
             )
 
     # ── Tài khoản bị vô hiệu hoá: câu lỗi giống hệt để không lộ trạng thái ──
     if not row.is_active:
-        verify_password(password, _HASH_GIA)
-        _ghi_audit(conn, user_id=row.id, action="login_inactive", ip=_client_ip(request))
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOI_DANG_NHAP)
+        verify_password(password, _DUMMY_HASH)
+        _write_audit(conn, user_id=row.id, action="login_inactive", ip=_client_ip(request))
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOGIN_ERROR)
 
     # ── Kiểm mật khẩu ───────────────────────────────────────────────────────
     if not verify_password(password, row.password_hash):
-        lan_sai = int(row.failed_attempts or 0) + 1
-        if lan_sai >= settings.max_failed_attempts:
+        failed_attempts = int(row.failed_attempts or 0) + 1
+        if failed_attempts >= settings.max_failed_attempts:
             conn.execute(
                 text(
                     "UPDATE users SET failed_attempts = :n, "
                     "       locked_until = NOW() + make_interval(mins => :m) "
                     " WHERE id = :i"
                 ),
-                {"n": lan_sai, "m": settings.lockout_minutes, "i": row.id},
+                {"n": failed_attempts, "m": settings.lockout_minutes, "i": row.id},
             )
         else:
             conn.execute(
                 text("UPDATE users SET failed_attempts = :n WHERE id = :i"),
-                {"n": lan_sai, "i": row.id},
+                {"n": failed_attempts, "i": row.id},
             )
         conn.commit()
-        _ghi_audit(
+        _write_audit(
             conn,
             user_id=row.id,
             action="login_failed",
             ip=_client_ip(request),
-            detail={"reason": "bad_password", "attempt": lan_sai},
+            detail={"reason": "bad_password", "attempt": failed_attempts},
         )
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOI_DANG_NHAP)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOGIN_ERROR)
 
     # ── Thành công ──────────────────────────────────────────────────────────
     # Nâng cấp tham số băm nếu cấu hình Argon2 đã đổi, ngay lần đăng nhập này.
@@ -690,9 +693,9 @@ def login(
         ip_address=_client_ip(request),
     )
     conn.commit()
-    _dat_cookie(response, refresh_token)
-    _dat_session_cookie(response, refresh_token)
-    _ghi_audit(conn, user_id=row.id, action="login_ok", ip=_client_ip(request))
+    _set_cookie(response, refresh_token)
+    _set_session_cookie(response, refresh_token)
+    _write_audit(conn, user_id=row.id, action="login_ok", ip=_client_ip(request))
 
     return {
         "access_token": access_token,
@@ -735,20 +738,20 @@ def refresh(
         if reused is not None:
             revoke_session_family(conn, str(reused.family_id))
             conn.commit()
-            _ghi_audit(
+            _write_audit(
                 conn,
                 user_id=reused.user_id,
                 action="refresh_reuse_detected",
                 ip=_client_ip(request),
             )
             response.delete_cookie("refresh_token", path="/api/v1/auth")
-            _xoa_session_cookie(response)
+            _clear_session_cookie(response)
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
                 detail="Phiên không hợp lệ và đã bị thu hồi vì lý do an toàn. Đăng nhập lại.",
             )
         response.delete_cookie("refresh_token", path="/api/v1/auth")
-        _xoa_session_cookie(response)
+        _clear_session_cookie(response)
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             detail="Phiên đã hết hạn hoặc đã bị thu hồi. Đăng nhập lại.",
@@ -766,32 +769,32 @@ def refresh(
             {"i": session.user_id},
         )
         conn.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOI_DANG_NHAP)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOGIN_ERROR)
 
-    token_moi = rotate_refresh_token(
+    new_token = rotate_refresh_token(
         conn,
         old_token=token,
         user_id=row.id,
         user_agent=request.headers.get("user-agent", ""),
         ip_address=_client_ip(request),
     )
-    if token_moi is not None:
+    if new_token is not None:
         mark_user_seen(conn, user_id=row.id)
     conn.commit()
 
-    if token_moi is None:
+    if new_token is None:
         # `rotate_refresh_token` trả None khi token đã bị thu hồi mà vẫn dùng lại → đã
         # thu hồi cả family. Đây là dấu hiệu bị đánh cắp.
         response.delete_cookie("refresh_token", path="/api/v1/auth")
-        _xoa_session_cookie(response)
-        _ghi_audit(conn, user_id=row.id, action="refresh_reuse_detected", ip=_client_ip(request))
+        _clear_session_cookie(response)
+        _write_audit(conn, user_id=row.id, action="refresh_reuse_detected", ip=_client_ip(request))
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             detail="Phiên không hợp lệ và đã bị thu hồi vì lý do an toàn. Đăng nhập lại.",
         )
 
-    _dat_cookie(response, token_moi)
-    _dat_session_cookie(response, token_moi)
+    _set_cookie(response, new_token)
+    _set_session_cookie(response, new_token)
     return {
         "access_token": create_access_token(user_id=row.id, username=row.username, role=row.role),
         "token_type": "bearer",
@@ -810,7 +813,7 @@ def logout(request: Request, response: Response, conn: DBConn) -> dict[str, str]
     if token:
         revoke_session(conn, token)
         conn.commit()
-    _xoa_session_cookie(response)
+    _clear_session_cookie(response)
     return {"status": "đã đăng xuất"}
 
 
@@ -819,8 +822,8 @@ def logout_all(user: CurrentUser, conn: DBConn, response: Response) -> dict[str,
     """Thu hồi **mọi** phiên của người dùng. Dùng khi nghi tài khoản bị chiếm."""
     n = revoke_all_sessions(conn, user["id"])
     conn.commit()
-    _xoa_session_cookie(response)
-    _ghi_audit(conn, user_id=user["id"], action="logout_all", detail={"sessions": n})
+    _clear_session_cookie(response)
+    _write_audit(conn, user_id=user["id"], action="logout_all", detail={"sessions": n})
     return {"status": "đã thu hồi mọi phiên", "so_phien": n}
 
 
@@ -844,7 +847,7 @@ def update_me(
         {"user_id": user["id"]},
     ).mappings().first()
     if row is None or not row["is_active"]:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOI_DANG_NHAP)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=LOGIN_ERROR)
     if not verify_password(payload.current_password, row["password_hash"]):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -891,7 +894,7 @@ def update_me(
             detail="Tên đăng nhập đã được sử dụng.",
         ) from None
 
-    _ghi_audit(
+    _write_audit(
         conn,
         user_id=user["id"],
         action="self_account_updated",

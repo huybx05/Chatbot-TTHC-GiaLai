@@ -70,7 +70,7 @@ AGENCY_ROLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def tao_engine():
+def build_engine():
     """Tạo engine SQLAlchemy từ `DATABASE_URL`, chấp nhận cả URL thuần psycopg."""
     url = settings.database_url.strip()
     if not url:
@@ -85,7 +85,7 @@ def tao_engine():
     return create_engine(url, pool_pre_ping=True)
 
 
-def doc_anh_xa_canonical() -> dict[str, str]:
+def load_canonical_mapping() -> dict[str, str]:
     """`linh_vuc` (source_field) → `canonical_field` từ `config/field_mapping.csv`."""
     import csv
 
@@ -99,7 +99,7 @@ def doc_anh_xa_canonical() -> dict[str, str]:
         }
 
 
-def tach_cap(administrative_level: str) -> list[str]:
+def split_administrative_levels(administrative_level: str) -> list[str]:
     """`"Cấp tỉnh, Cấp xã"` → `["Cấp tỉnh", "Cấp xã"]`.
 
     Cột đích là `TEXT[]` nên phải tách. Cắt theo `", "` vì tên cấp không chứa dấu phẩy,
@@ -111,7 +111,7 @@ def tach_cap(administrative_level: str) -> list[str]:
     return [part.strip() for part in text_value.split(", ") if part.strip()]
 
 
-def tach_co_quan(record: dict[str, Any]) -> list[dict[str, str]]:
+def split_agencies(record: dict[str, Any]) -> list[dict[str, str]]:
     """Rút các cơ quan kèm vai trò. Bỏ sentinel và giá trị rỗng.
 
     `co_quan_thuc_hien` và ba trường còn lại là **chuỗi nối bằng `", "`**, không phải
@@ -132,7 +132,7 @@ def tach_co_quan(record: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def chuan_bi_procedures(
+def prepare_procedures(
     records: list[tuple[Path, dict[str, Any]]],
     canonical: dict[str, str],
 ) -> list[dict[str, Any]]:
@@ -150,7 +150,7 @@ def chuan_bi_procedures(
                 "domain_group": str(record.get("domain_group") or ""),
                 "source_field": source_field,
                 "canonical_field": canonical.get(source_field, source_field),
-                "administrative_levels": tach_cap(record.get("cap_thuc_hien")),
+                "administrative_levels": split_administrative_levels(record.get("cap_thuc_hien")),
                 "issuing_agency": str(record.get("co_quan_ban_hanh") or ""),
                 # `doi_tuong_thuc_hien` cũng là chuỗi nối; để nguyên dạng chuỗi vì cột
                 # đích là TEXT, không phải mảng.
@@ -181,7 +181,7 @@ def chuan_bi_procedures(
     return rows
 
 
-def chuan_bi_sections(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def prepare_sections(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Chuyển chunk thành dòng của bảng `procedure_sections`.
 
     `chunk_id` của Giai đoạn 5 **chính là** `section_id` — cùng một chuỗi
@@ -268,35 +268,39 @@ SQL_SECTIONS = text(
 )
 
 
-def ghi_theo_lo(engine, sql, rows: list[dict[str, Any]], nhan: str) -> int:
+def write_in_batches(engine, sql, rows: list[dict[str, Any]], label: str) -> int:
     """Ghi theo lô, mỗi lô một giao dịch. Trả số dòng đã gửi."""
-    tong = 0
+    total = 0
     for start in range(0, len(rows), BATCH_SIZE):
-        lo = rows[start : start + BATCH_SIZE]
+        batch = rows[start : start + BATCH_SIZE]
         with engine.begin() as conn:
-            conn.execute(sql, lo)
-        tong += len(lo)
-        print(f"      {nhan}: {tong:,}/{len(rows):,}", end="\r", flush=True)
+            conn.execute(sql, batch)
+        total += len(batch)
+        print(f"      {label}: {total:,}/{len(rows):,}", end="\r", flush=True)
     if rows:
-        print(f"      {nhan}: {tong:,}/{len(rows):,}  ✅")
-    return tong
+        print(f"      {label}: {total:,}/{len(rows):,}  ✅")
+    return total
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Nạp dữ liệu vào PostgreSQL (SSOT)")
-    ap.add_argument("--src", type=Path, default=DATA_NORMALIZED)
-    ap.add_argument("--chunks", type=Path, default=CHUNKS)
-    ap.add_argument("--write", action="store_true", help="thực sự ghi (mặc định chỉ đọc)")
-    ap.add_argument("--truncate", action="store_true", help="xóa 3 bảng nghiệp vụ trước khi nạp")
-    ap.add_argument("--skip-sections", action="store_true", help="không nạp chunk")
-    ap.add_argument(
+    parser = argparse.ArgumentParser(description="Nạp dữ liệu vào PostgreSQL (SSOT)")
+    parser.add_argument("--src", type=Path, default=DATA_NORMALIZED)
+    parser.add_argument("--chunks", type=Path, default=CHUNKS)
+    parser.add_argument("--write", action="store_true", help="thực sự ghi (mặc định chỉ đọc)")
+    parser.add_argument(
+        "--truncate",
+        action="store_true",
+        help="xóa 3 bảng nghiệp vụ trước khi nạp",
+    )
+    parser.add_argument("--skip-sections", action="store_true", help="không nạp chunk")
+    parser.add_argument(
         "--codes",
         nargs="*",
         default=None,
         help="Chỉ nạp các procedure_code này (dùng cho bổ sung incremental)",
     )
-    ap.add_argument("--limit", type=int, default=None, help="chỉ nạp N bản ghi đầu")
-    args = ap.parse_args(argv)
+    parser.add_argument("--limit", type=int, default=None, help="chỉ nạp N bản ghi đầu")
+    args = parser.parse_args(argv)
 
     src = args.src if args.src.is_absolute() else REPO / args.src
     if not src.exists():
@@ -312,14 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Đọc {len(paths):,} bản ghi từ {src.relative_to(REPO)}")
     records = [(p, json.loads(p.read_text(encoding="utf-8"))) for p in paths]
 
-    canonical = doc_anh_xa_canonical()
-    procedure_rows = chuan_bi_procedures(records, canonical)
+    canonical = load_canonical_mapping()
+    procedure_rows = prepare_procedures(records, canonical)
 
     # Cơ quan: gộp tất cả vào một danh sách, kèm mã thủ tục
     agency_rows: list[dict[str, Any]] = []
     for _path, record in records:
         code = str(record.get("ma_thu_tuc") or "").strip()
-        for row in tach_co_quan(record):
+        for row in split_agencies(record):
             agency_rows.append({"procedure_code": code, **row})
 
     section_rows: list[dict[str, Any]] = []
@@ -333,9 +337,9 @@ def main(argv: list[str] | None = None) -> int:
                 for line in chunks_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-            ma_cho_phep = {r["procedure_code"] for r in procedure_rows}
-            chunks = [c for c in chunks if c["procedure_code"] in ma_cho_phep]
-            section_rows = chuan_bi_sections(chunks)
+            allowed_codes = {r["procedure_code"] for r in procedure_rows}
+            chunks = [c for c in chunks if c["procedure_code"] in allowed_codes]
+            section_rows = prepare_sections(chunks)
 
     # ── Thống kê ─────────────────────────────────────────────────────────
     print("\n  Sẽ nạp:")
@@ -347,20 +351,20 @@ def main(argv: list[str] | None = None) -> int:
     for role, n in Counter(r["role"] for r in agency_rows).most_common():
         print(f"      {role:12} {n:>7,}")
 
-    print("\n  Theo loại section:")
+    print("\n  Theo batchại section:")
     for section_type, n in Counter(r["section_type"] for r in section_rows).most_common():
         print(f"      {section_type:20} {n:>7,}")
 
     # Bản ghi không có content_hash sẽ vi phạm NOT NULL — báo trước khi ghi
-    thieu_hash = [r["procedure_code"] for r in procedure_rows if not r["content_hash"]]
-    if thieu_hash:
-        print(f"\n  ⚠️  {len(thieu_hash)} bản ghi thiếu content_hash: {thieu_hash[:5]}")
+    missing_hash = [r["procedure_code"] for r in procedure_rows if not r["content_hash"]]
+    if missing_hash:
+        print(f"\n  ⚠️  {len(missing_hash)} bản ghi thiếu content_hash: {missing_hash[:5]}")
 
     if not args.write:
         print("\n  (chưa ghi gì — thêm --write để nạp thật)")
         return 0
 
-    engine = tao_engine()
+    engine = build_engine()
     print("\nGhi vào PostgreSQL…")
     try:
         if args.truncate:
@@ -373,14 +377,14 @@ def main(argv: list[str] | None = None) -> int:
             print("      🗑️  Đã xóa 3 bảng nghiệp vụ")
 
         # Thứ tự bắt buộc: procedures trước, vì hai bảng kia có khóa ngoại trỏ tới.
-        ghi_theo_lo(engine, SQL_PROCEDURES, procedure_rows, "procedures")
-        ghi_theo_lo(engine, SQL_AGENCIES, agency_rows, "procedure_agencies")
-        ghi_theo_lo(engine, SQL_SECTIONS, section_rows, "procedure_sections")
+        write_in_batches(engine, SQL_PROCEDURES, procedure_rows, "procedures")
+        write_in_batches(engine, SQL_AGENCIES, agency_rows, "procedure_agencies")
+        write_in_batches(engine, SQL_SECTIONS, section_rows, "procedure_sections")
 
         with engine.connect() as conn:
-            for bang in ("procedures", "procedure_agencies", "procedure_sections"):
-                n = conn.execute(text(f"SELECT count(*) FROM {bang}")).scalar_one()
-                print(f"      {bang:22} {n:>7,} dòng trong CSDL")
+            for table_name in ("procedures", "procedure_agencies", "procedure_sections"):
+                n = conn.execute(text(f"SELECT count(*) FROM {table_name}")).scalar_one()
+                print(f"      {table_name:22} {n:>7,} dòng trong CSDL")
     finally:
         engine.dispose()
 

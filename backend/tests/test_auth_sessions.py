@@ -18,7 +18,7 @@ class _Result:
 class _Connection:
     def __init__(self, token_hash: str | None = None) -> None:
         self.calls: list[tuple[str, dict[str, object] | None]] = []
-        self.token_hash = token_hash or security._bam_token("old-refresh-token")
+        self.token_hash = token_hash or security._hash_token("old-refresh-token")
 
     def execute(self, statement: object, params: dict[str, object] | None = None) -> _Result:
         sql = str(statement)
@@ -83,6 +83,6 @@ def test_find_active_session_chap_nhan_dung_token() -> None:
 
 
 def test_find_active_session_tu_choi_khi_hash_khong_khop() -> None:
-    conn = _Connection(token_hash=security._bam_token("token-khac"))
+    conn = _Connection(token_hash=security._hash_token("token-khac"))
 
     assert security.find_active_session(conn, "old-refresh-token") is None

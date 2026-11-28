@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from backend.app.api.chat import _assistant_metadata, _dung_phan_hoi
+from backend.app.api.chat import _assistant_metadata, _build_response
 
 
 def _result(*, outcome: str, answerable: bool) -> dict:
@@ -29,21 +29,21 @@ def _result(*, outcome: str, answerable: bool) -> dict:
 
 
 def test_abstained_khong_duoc_gan_procedure_vao_response() -> None:
-    response = _dung_phan_hoi(_result(outcome="abstained", answerable=False))
+    response = _build_response(_result(outcome="abstained", answerable=False))
 
     assert response.procedure is None
     assert _assistant_metadata(response)["memory_eligible"] is False
 
 
 def test_answered_nhung_khong_co_bang_chung_khong_duoc_ghi_memory() -> None:
-    response = _dung_phan_hoi(_result(outcome="answered", answerable=False))
+    response = _build_response(_result(outcome="answered", answerable=False))
 
     assert response.procedure is None
     assert _assistant_metadata(response)["memory_eligible"] is False
 
 
 def test_answered_co_bang_chung_duoc_ghi_memory() -> None:
-    response = _dung_phan_hoi(_result(outcome="answered", answerable=True))
+    response = _build_response(_result(outcome="answered", answerable=True))
 
     assert response.procedure is not None
     assert response.procedure.procedure_code == "1.014100"
@@ -62,7 +62,7 @@ def test_api_dung_answered_procedure_khong_dung_candidate() -> None:
         "source": "grounded",
     }
 
-    response = _dung_phan_hoi(result)
+    response = _build_response(result)
 
     assert response.procedure is not None
     assert response.procedure.procedure_code == "1.014100"
@@ -81,7 +81,7 @@ def test_contexts_lay_tu_bang_chung_duoc_dua_vao_cau_tra_loi() -> None:
         }
     ]
 
-    response = _dung_phan_hoi(result)
+    response = _build_response(result)
 
     assert len(response.contexts) == 1
     assert response.contexts[0].text == "Lệ phí: 50.000 đồng."

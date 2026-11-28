@@ -39,21 +39,21 @@ from backend.app.workflow.state import AgentState, BranchSignal
 
 logger = logging.getLogger(__name__)
 
-def _gop_thoi_gian(state: AgentState, **them: int) -> dict[str, int]:
+def _merge_timing(state: AgentState, **extra: int) -> dict[str, int]:
     """Gộp thời gian của bước này vào bảng thời gian chung của lượt."""
-    timings = {khoa: int(gia_tri) for khoa, gia_tri in (state.get("timings") or {}).items()}
-    for khoa, gia_tri in them.items():
-        timings[khoa] = int(gia_tri)
+    timings = {key: int(value) for key, value in (state.get("timings") or {}).items()}
+    for key, value in extra.items():
+        timings[key] = int(value)
     return timings
 
 
-def _vector_cua(state: AgentState) -> list[float] | None:
+def _vector_for(state: AgentState) -> list[float] | None:
     """Lấy lại vector theo dấu vết. ``None`` = câu này không nhúng (có neo sẵn)."""
-    dau_vet = str(state.get("vector_hash") or "")
-    return resolve.get_vector(dau_vet) if dau_vet else None
+    trace = str(state.get("vector_hash") or "")
+    return resolve.get_vector(trace) if trace else None
 
 
-def _ma_cua_thu_tuc(state: AgentState) -> str:
+def _code_for_procedure(state: AgentState) -> str:
     """Mã thủ tục đã định danh được, nếu có."""
     codes = state.get("codes") or []
     if codes:
@@ -85,7 +85,7 @@ def _patch(
         "evidence": list(evidence),
         "error": error,
         "branch_reason": branch_reason,
-        "timings": _gop_thoi_gian(state, branch_ms=int(ms)),
+        "timings": _merge_timing(state, branch_ms=int(ms)),
     }
     if clarify is not None:
         patch["clarify"] = clarify
@@ -102,8 +102,8 @@ async def node_fact_lookup(state: AgentState) -> dict[str, Any]:
     Không có mã thì **không** tự đi tìm: đó là việc của bộ định danh. Báo tín hiệu
     ``NEED_IDENTITY`` để tầng trên biết phải hỏi lại hoặc chuyển nhánh.
     """
-    bat_dau = time.perf_counter()
-    code = _ma_cua_thu_tuc(state)
+    started_at = time.perf_counter()
+    code = _code_for_procedure(state)
     codes = [code] if code else []
 
     if not codes:
@@ -112,14 +112,14 @@ async def node_fact_lookup(state: AgentState) -> dict[str, Any]:
             evidence=[],
             signal=BranchSignal.NEED_IDENTITY,
             branch=Branch.FACT_LOOKUP,
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            ms=int((time.perf_counter() - started_at) * 1000),
             error="",
             branch_reason="Thiếu mã thủ tục",
         )
 
     facts = await fact_lookup.get_facts(codes)
-    evidence = [muc for f in facts for muc in from_fact(f)]
-    ms = int((time.perf_counter() - bat_dau) * 1000)
+    evidence = [item for f in facts for item in from_fact(f)]
+    ms = int((time.perf_counter() - started_at) * 1000)
     return _patch(
         state,
         evidence=evidence,
@@ -139,25 +139,25 @@ async def node_graph(state: AgentState) -> dict[str, Any]:
     Đồ thị có ba kết cục riêng (không phải câu quan hệ / thiếu định danh / nhiều lựa chọn).
     Bước này **không** nuốt chúng: mỗi kết cục thành một tín hiệu để bước leo thang đọc.
     """
-    bat_dau = time.perf_counter()
-    cau = str(state.get("question") or "")
-    vector = _vector_cua(state)
+    started_at = time.perf_counter()
+    question = str(state.get("question") or "")
+    vector = _vector_for(state)
     frame = state.get("question_frame") or {}
     requested_facets = [
         str(request.get("facet") or "") for request in (frame.get("requests") or [])
     ]
-    code = _ma_cua_thu_tuc(state)
+    code = _code_for_procedure(state)
     codes = [code] if code else []
 
-    async def lay_vector() -> list[float]:
+    async def get_vector() -> list[float]:
         return vector or []
 
     try:
         evidence_graph = await graph_query.answer(
-            cau,
+            question,
             codes=codes or None,
             limit=max(int(state.get("max_retry") or 2) * 10, 20),
-            get_vector=lay_vector if vector else None,
+            get_vector=get_vector if vector else None,
             **({"requested_facets": requested_facets} if requested_facets else {}),
         )
     except Exception as exc:  # noqa: BLE001 — đồ thị lỗi thì báo tín hiệu, không sập lượt
@@ -167,26 +167,26 @@ async def node_graph(state: AgentState) -> dict[str, Any]:
             evidence=[],
             signal=BranchSignal.ERROR,
             branch=Branch.GRAPH,
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            ms=int((time.perf_counter() - started_at) * 1000),
             error=f"đồ thị lỗi: {str(exc)[:160]}",
             branch_reason="Neo4j · lỗi",
         )
 
-    muc = from_graph(evidence_graph)
-    tin_hieu = _tin_hieu_do_thi(evidence_graph.intent, co_du_lieu=bool(muc))
-    ms = int((time.perf_counter() - bat_dau) * 1000)
+    item = from_graph(evidence_graph)
+    signal = _graph_signal(evidence_graph.intent, has_data=bool(item))
+    ms = int((time.perf_counter() - started_at) * 1000)
     return _patch(
         state,
-        evidence=muc,
-        signal=tin_hieu,
+        evidence=item,
+        signal=signal,
         branch=Branch.GRAPH,
         ms=ms,
-        branch_reason=_ly_do_do_thi(evidence_graph),
-        clarify=_clarify_tu_do_thi(evidence_graph),
+        branch_reason=_graph_reason(evidence_graph),
+        clarify=_clarify_from_graph(evidence_graph),
     )
 
 
-def _ly_do_do_thi(evidence: graph_query.GraphEvidence) -> str:
+def _graph_reason(evidence: graph_query.GraphEvidence) -> str:
     """Lý do **ngắn** của bước đồ thị.
 
     Khi đồ thị không trả bằng chứng, lý do thật nằm ở ``note`` ("Dữ liệu chưa ghi nhận thủ
@@ -199,7 +199,7 @@ def _ly_do_do_thi(evidence: graph_query.GraphEvidence) -> str:
     return "Neo4j" + (f" · {len(evidence.parts)} phần" if evidence.parts else "")
 
 
-def _tin_hieu_do_thi(intent: str, *, co_du_lieu: bool) -> BranchSignal:
+def _graph_signal(intent: str, *, has_data: bool) -> BranchSignal:
     """Đổi kết cục của đồ thị thành tín hiệu của luồng."""
     if intent == "NOT_GRAPH":
         return BranchSignal.NOT_GRAPH
@@ -209,10 +209,10 @@ def _tin_hieu_do_thi(intent: str, *, co_du_lieu: bool) -> BranchSignal:
         return BranchSignal.CLARIFY
     if intent in {"NONE", "ERROR"}:
         return BranchSignal.ERROR
-    return BranchSignal.OK if co_du_lieu else BranchSignal.EMPTY
+    return BranchSignal.OK if has_data else BranchSignal.EMPTY
 
 
-def _clarify_tu_do_thi(evidence: graph_query.GraphEvidence) -> dict[str, Any]:
+def _clarify_from_graph(evidence: graph_query.GraphEvidence) -> dict[str, Any]:
     """Nội dung hỏi lại mà đồ thị đã dựng sẵn (nếu có)."""
     if not evidence.clarify:
         return {"question": "", "options": []}
@@ -239,9 +239,9 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
     mục), cổng từ chối chỉ chạy khi chưa định danh được — hai điều đó do ``hybrid`` tự lo,
     bước này không ép.
     """
-    bat_dau = time.perf_counter()
-    cau = str(state.get("question") or "")
-    vector = _vector_cua(state)
+    started_at = time.perf_counter()
+    question = str(state.get("question") or "")
+    vector = _vector_for(state)
 
     if not vector:
         return _patch(
@@ -249,7 +249,7 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
             evidence=[],
             signal=BranchSignal.NEED_IDENTITY,
             branch=Branch.HYBRID,
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            ms=int((time.perf_counter() - started_at) * 1000),
             error="",
             branch_reason="Chưa nhúng câu hỏi",
         )
@@ -257,7 +257,7 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
     # Mã để **lọc** truy xuất: ưu tiên mã đã xác thực ở tầng ①, không có thì dùng mã
     # grounding đã ghi vào ``resolution``. Hai nguồn này khác nhau về độ tin cậy, nên phần
     # cổng bên dưới chỉ dựa trên mã **đã xác thực** — xem ``use_gate``.
-    code = _ma_cua_thu_tuc(state)
+    code = _code_for_procedure(state)
     codes = [code] if code else []
 
     # Cổng từ chối bật **có điều kiện**, dựa trên hai điều đo được:
@@ -279,8 +279,8 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
     try:
         # BM25 và vector dùng **cùng** câu đã rewrite. Nếu rewrite không được
         # dùng, câu này chính là câu gốc.
-        ket_qua = await hybrid.hybrid(
-            cau,
+        result = await hybrid.hybrid(
+            question,
             vector=vector,
             codes=codes,
             use_gate=use_gate,
@@ -292,7 +292,7 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
             evidence=[],
             signal=BranchSignal.ERROR,
             branch=Branch.HYBRID,
-            ms=int((time.perf_counter() - bat_dau) * 1000),
+            ms=int((time.perf_counter() - started_at) * 1000),
             error=f"tìm kiếm lai lỗi: {str(exc)[:160]}",
             branch_reason="Hybrid · lỗi",
         )
@@ -300,24 +300,24 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
     # Truy xuất 30 đoạn để chọn đúng, nhưng **ngữ cảnh trả lời chỉ lấy 6 đoạn đầu**. Mỗi đoạn
     # ~600 ký tự, nên 30 đoạn là ~18 000 ký tự — vượt xa nhu cầu của một câu trả lời và làm
     # loãng phần quan trọng. Đo được: nhánh lai từng đẩy 51–56 mục vào ngữ cảnh cho một câu.
-    so_luong = max(1, int(settings.hybrid_context_k or 6))
-    muc = from_chunks(ket_qua.candidates[:so_luong])
-    ms = int((time.perf_counter() - bat_dau) * 1000)
-    tin_hieu = BranchSignal.OK if muc else BranchSignal.EMPTY
-    if ket_qua.refused:
-        tin_hieu = BranchSignal.EMPTY
+    count = max(1, int(settings.hybrid_context_k or 6))
+    item = from_chunks(result.candidates[:count])
+    ms = int((time.perf_counter() - started_at) * 1000)
+    signal = BranchSignal.OK if item else BranchSignal.EMPTY
+    if result.refused:
+        signal = BranchSignal.EMPTY
     return _patch(
         state,
-        evidence=muc,
-        signal=tin_hieu,
+        evidence=item,
+        signal=signal,
         branch=Branch.HYBRID,
         ms=ms,
-        branch_reason=f"Hybrid · {len(muc)} đoạn",
+        branch_reason=f"Hybrid · {len(item)} đoạn",
         gate={
-            "score": float(ket_qua.gate_score or 0.0),
-            "skipped": bool(ket_qua.gate_skipped),
-            "refused": bool(ket_qua.refused),
-            "reason": "cổng từ chối" if ket_qua.refused else "",
+            "score": float(result.gate_score or 0.0),
+            "skipped": bool(result.gate_skipped),
+            "refused": bool(result.refused),
+            "reason": "cổng từ chối" if result.refused else "",
         },
     )
 
@@ -325,26 +325,26 @@ async def node_hybrid(state: AgentState) -> dict[str, Any]:
 # ── Bước 3b: bổ sung mục nội dung theo khía cạnh câu hỏi ─────────────────
 
 
-def _khia_canh_can(parts: list[dict[str, Any]]) -> list[str]:
+def _required_facets(parts: list[dict[str, Any]]) -> list[str]:
     """Các khía cạnh câu hỏi yêu cầu, theo đúng thứ tự người dùng hỏi."""
     can: list[str] = []
-    for phan in parts:
-        for need in phan.get("need") or ():
+    for part in parts:
+        for need in part.get("need") or ():
             if need not in can:
                 can.append(need)
     return can
 
 
-def _khia_canh_da_co(evidence: list[dict[str, Any]]) -> set[str]:
+def _covered_facets(evidence: list[dict[str, Any]]) -> set[str]:
     """Khía cạnh mà bằng chứng hiện tại đã phủ."""
     return {
-        khia_canh
-        for muc in evidence
-        if (khia_canh := sections.khia_canh_cua(str(muc.get("section_type") or "")))
+        facet
+        for item in evidence
+        if (facet := sections.facet_of(str(item.get("section_type") or "")))
     }
 
 
-def khia_canh_con_thieu(state: AgentState) -> list[str]:
+def missing_facets(state: AgentState) -> list[str]:
     """Khía cạnh câu hỏi **yêu cầu mà bằng chứng chưa phủ**.
 
     Đây là chỗ biến "câu hỏi nhiều ý" thành việc làm được mà **không** cần luật đoán câu chữ:
@@ -365,11 +365,11 @@ def khia_canh_con_thieu(state: AgentState) -> list[str]:
     if not parts:
         return []
 
-    da_co = _khia_canh_da_co(list(state.get("evidence") or []))
-    return [need for need in _khia_canh_can(parts) if need not in da_co]
+    covered = _covered_facets(list(state.get("evidence") or []))
+    return [need for need in _required_facets(parts) if need not in covered]
 
 
-async def node_bo_sung_muc(state: AgentState) -> dict[str, Any]:
+async def node_enrich_evidence(state: AgentState) -> dict[str, Any]:
     """Bước ③b: lấy thêm những mục mà nhánh đã chạy **không** lấy.
 
     Không phải "thêm một lần tìm kiếm nữa": chỉ đọc đúng dòng của đúng thủ tục trong
@@ -379,39 +379,43 @@ async def node_bo_sung_muc(state: AgentState) -> dict[str, Any]:
     Bước này **không đổi kết cục**: nó chỉ làm ngữ cảnh đầy hơn.
     """
     parts = list(state.get("parts") or [])
-    thieu = khia_canh_con_thieu(state)
+    thieu = missing_facets(state)
     if not thieu:
         return {}
 
     codes = [str(ma) for ma in (state.get("codes") or [])]
-    ma_dinh_danh = str((state.get("resolution") or {}).get("code") or "")
-    if not codes and ma_dinh_danh:
-        codes = [ma_dinh_danh]
+    resolved_code = str((state.get("resolution") or {}).get("code") or "")
+    if not codes and resolved_code:
+        codes = [resolved_code]
     if not codes:
         return {"thieu": thieu}
 
-    bat_dau = time.perf_counter()
-    rows = await sections.theo_khia_canh(codes, thieu)
-    them = from_sections(rows)
-    da_co = list(state.get("evidence") or []) + them
-    con_thieu = [need for need in _khia_canh_can(parts) if need not in _khia_canh_da_co(da_co)]
-    ms = int((time.perf_counter() - bat_dau) * 1000)
+    started_at = time.perf_counter()
+    rows = await sections.by_facet(codes, thieu)
+    additional_items = from_sections(rows)
+    covered = list(state.get("evidence") or []) + additional_items
+    missing = [need for need in _required_facets(parts) if need not in _covered_facets(covered)]
+    ms = int((time.perf_counter() - started_at) * 1000)
 
-    if not them:
-        return {"thieu": con_thieu, "timings": _gop_thoi_gian(state, branch_ms=ms)}
+    if not additional_items:
+        return {"thieu": missing, "timings": _merge_timing(state, branch_ms=ms)}
 
     # Xếp theo đúng thứ tự khía cạnh mà câu hỏi hỏi — người đọc thấy phần trả lời đi theo thứ
     # tự họ hỏi, không theo thứ tự bảng.
-    thu_tu = {need: i for i, need in enumerate(_khia_canh_can(parts))}
-    them.sort(key=lambda muc: thu_tu.get(sections.khia_canh_cua(muc["section_type"]) or "", 99))
+    order = {need: i for i, need in enumerate(_required_facets(parts))}
+    additional_items.sort(
+        key=lambda item: order.get(
+            sections.facet_of(item["section_type"]) or "", 99
+        )
+    )
 
     return _patch(
         state,
-        evidence=list(state.get("evidence") or []) + them,
+        evidence=list(state.get("evidence") or []) + additional_items,
         signal=BranchSignal.OK,
         branch=Branch(state.get("branch") or Branch.HYBRID.value),
         ms=ms,
-        thieu=con_thieu,
+        thieu=missing,
     )
 
 

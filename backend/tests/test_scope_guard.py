@@ -23,25 +23,25 @@ from backend.app.workflow.state import BranchSignal, Outcome, new_state
 # ── Mô-đun phạm vi ──────────────────────────────────────────────────────
 
 
-def test_phat_hien_tinh_khac() -> None:
-    assert scope.tinh_khac("thủ tục cấp sổ đỏ ở Đắk Lắk cần gì") == "Đắk Lắk"
-    assert scope.tinh_khac("đăng ký khai sinh ở Hà Nội") == "Hà Nội"
+def test_phat_hien_another_province() -> None:
+    assert scope.another_province("thủ tục cấp sổ đỏ ở Đắk Lắk cần gì") == "Đắk Lắk"
+    assert scope.another_province("đăng ký khai sinh ở Hà Nội") == "Hà Nội"
 
 
-def test_khong_bao_gia_lai_la_tinh_khac() -> None:
+def test_khong_bao_gia_lai_la_another_province() -> None:
     """Câu hỏi về Gia Lai là **trong** phạm vi — không được chặn."""
-    assert scope.tinh_khac("thủ tục cấp sổ đỏ ở Gia Lai cần gì") is None
-    assert scope.tinh_khac("lệ phí cấp giấy chứng nhận an toàn thực phẩm") is None
+    assert scope.another_province("thủ tục cấp sổ đỏ ở Gia Lai cần gì") is None
+    assert scope.another_province("lệ phí cấp giấy chứng nhận an toàn thực phẩm") is None
 
 
 def test_khop_tinh_khong_phu_thuoc_dau() -> None:
     """Người dùng gõ không dấu vẫn phải nhận ra."""
-    assert scope.tinh_khac("thu tuc o dak lak") == "Đắk Lắk"
+    assert scope.another_province("thu tuc o dak lak") == "Đắk Lắk"
 
 
-def test_cau_tu_choi_ma_hien_dung_dang_co_dau_cham() -> None:
+def test_code_refusal_hien_dung_dang_co_dau_cham() -> None:
     """Mã trong câu từ chối phải giống mã người dùng gõ, không phải chuỗi số trần."""
-    cau = scope.cau_tu_choi_ma(["1999999"])
+    cau = scope.code_refusal(["1999999"])
     assert "1.999999" in cau
     assert "1999999 " not in cau
 
@@ -85,7 +85,7 @@ def test_neo_khong_chan_khi_ma_ton_tai(monkeypatch: pytest.MonkeyPatch) -> None:
     assert patch["codes"] == ["1.001699"]
 
 
-def test_neo_chan_tinh_khac(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_neo_chan_another_province(monkeypatch: pytest.MonkeyPatch) -> None:
     r = resolve.Resolution(question="cấp sổ đỏ ở Đắk Lắk")
     _gia_neo(monkeypatch, r)
 
@@ -101,7 +101,7 @@ def test_neo_chan_tinh_khac(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_sau_neo_da_ket_luan_thi_di_thang_tu_choi() -> None:
     state = new_state("câu gì đó")
     state["outcome"] = Outcome.ABSTAINED.value
-    assert graph.sau_khi_neo(state) == graph.TU_CHOI
+    assert graph.after_anchor(state) == graph.REFUSE_NODE
 
 
 def test_tu_choi_giu_cau_dung_san() -> None:
@@ -110,7 +110,7 @@ def test_tu_choi_giu_cau_dung_san() -> None:
     state["refusal"] = "Không có mã thủ tục 1.999999. Bạn kiểm tra lại mã."
     state["branch_reason"] = "mã thủ tục không tồn tại"
 
-    patch = asyncio.run(graph.node_tu_choi(state))
+    patch = asyncio.run(graph.node_refuse(state))
 
     assert patch["refusal"] == state["refusal"]
     assert patch["outcome"] == Outcome.ABSTAINED.value

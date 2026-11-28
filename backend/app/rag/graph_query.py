@@ -131,8 +131,8 @@ class Vocabulary:
     co_quan: tuple[str, ...] = ()
 
 
-_van_hoa: Vocabulary | None = None
-_khoa_van_hoa = asyncio.Lock()
+_vocabulary_cache: Vocabulary | None = None
+_vocabulary_lock = asyncio.Lock()
 
 
 def _query(session_run: Any) -> Any:  # pragma: no cover - chỉ để gõ kiểu
@@ -152,15 +152,15 @@ def _load_vocabulary_sync(run_id: str) -> Vocabulary:
                 if phan.strip():
                     cap.add(phan.strip())
 
-        def doc_gia_tri(nhan: str) -> tuple[str, ...]:
+        def read_value(nhan: str) -> tuple[str, ...]:
             rows = s.run(
                 f"MATCH (x:{nhan} {{run_id: $r}}) RETURN DISTINCT x.name AS n ORDER BY n",
                 r=run_id,
             ).data()
             return tuple(str(r["n"]) for r in rows)
 
-        linh_vuc = doc_gia_tri("LinhVuc")
-        trang_thai = doc_gia_tri("TrangThai")
+        linh_vuc = read_value("LinhVuc")
+        trang_thai = read_value("TrangThai")
 
         domain_group = tuple(
             (str(r["n"]), _domain_label(str(r["n"])))
@@ -217,34 +217,36 @@ def _domain_label(slug: str) -> str:
     Slug lạ thì làm sạch tại chỗ (bỏ số thứ tự, ``_``→space, viết hoa đầu) — không
     bao giờ để lộ nguyên slug thô ra câu trả lời.
     """
-    than = slug.split(".", 1)[1].strip() if "." in slug else slug.strip()
-    if than in DOMAIN_GROUP_LABELS:
-        return DOMAIN_GROUP_LABELS[than]
-    da_sach = than.replace("_", " ").strip().lower()
-    return da_sach[:1].upper() + da_sach[1:] if da_sach else slug
+    body = slug.split(".", 1)[1].strip() if "." in slug else slug.strip()
+    if body in DOMAIN_GROUP_LABELS:
+        return DOMAIN_GROUP_LABELS[body]
+    cleaned = body.replace("_", " ").strip().lower()
+    return cleaned[:1].upper() + cleaned[1:] if cleaned else slug
 
 
 async def vocabulary(*, refresh: bool = False) -> Vocabulary:
     """Từ điển đóng, nạp một lần rồi giữ trong RAM."""
-    global _van_hoa
-    if _van_hoa is not None and not refresh:
-        return _van_hoa
-    async with _khoa_van_hoa:
-        if _van_hoa is None or refresh:
-            _van_hoa = await asyncio.to_thread(_load_vocabulary_sync, settings.neo4j_run_id)
+    global _vocabulary_cache
+    if _vocabulary_cache is not None and not refresh:
+        return _vocabulary_cache
+    async with _vocabulary_lock:
+        if _vocabulary_cache is None or refresh:
+            _vocabulary_cache = await asyncio.to_thread(
+                _load_vocabulary_sync, settings.neo4j_run_id
+            )
             logger.info(
                 "Nạp từ điển đồ thị: %d cấp · %d lĩnh vực · %d văn bản",
-                len(_van_hoa.cap),
-                len(_van_hoa.linh_vuc),
-                len(_van_hoa.documents),
+                len(_vocabulary_cache.cap),
+                len(_vocabulary_cache.linh_vuc),
+                len(_vocabulary_cache.documents),
             )
-    return _van_hoa
+    return _vocabulary_cache
 
 
 def reset_vocabulary() -> None:
     """Xoá cache — dùng trong test và sau khi nạp lại đồ thị."""
-    global _van_hoa
-    _van_hoa = None
+    global _vocabulary_cache
+    _vocabulary_cache = None
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -279,7 +281,7 @@ class DocumentResolution:
 
 
 def _match_documents(
-    question: str, tu_dien: Vocabulary, *, gioi_han: int = 20
+    question: str, vocabulary: Vocabulary, *, limit: int = 20
 ) -> DocumentResolution:
     """Tìm văn bản pháp lý được nhắc trong câu, **trong RAM**.
 
@@ -291,97 +293,97 @@ def _match_documents(
        ``luat dat dai`` vẫn khớp ``Luật Đất đai số 31/2024/QH15``. Đây là lý do khớp
        trong RAM thay vì ``CONTAINS`` trong Cypher — Cypher không bỏ dấu được.
     """
-    SO_HIEU = 0
-    so_hieu = document_numbers(question)
-    cum_ten = document_name_phrases(question)
+    NUMBER_INDEX = 0
+    document_numbers_found = document_numbers(question)
+    name_phrases = document_name_phrases(question)
 
-    if not so_hieu and not cum_ten:
+    if not document_numbers_found and not name_phrases:
         return DocumentResolution()
 
-    khop: dict[str, DocumentMatch] = {}
+    matches: dict[str, DocumentMatch] = {}
 
-    def them(cap_khop: DocumentMatch) -> None:
-        khop.setdefault(cap_khop.key, cap_khop)
+    def add(match: DocumentMatch) -> None:
+        matches.setdefault(match.key, match)
 
     # ① ② số hiệu
-    for so in so_hieu:
-        truc_tiep = [d for d in tu_dien.documents if d[SO_HIEU] == so]
-        if truc_tiep:
-            for key, ten in truc_tiep:
-                them(DocumentMatch(key, ten, "number"))
+    for so in document_numbers_found:
+        exact_matches = [d for d in vocabulary.documents if d[NUMBER_INDEX] == so]
+        if exact_matches:
+            for key, name in exact_matches:
+                add(DocumentMatch(key, name, "number"))
             continue
-        mot_phan = [d for d in tu_dien.documents if so and so in d[SO_HIEU]]
-        for key, ten in mot_phan[:gioi_han]:
-            them(DocumentMatch(key, ten, "number"))
-        if not mot_phan:
+        partial_matches = [d for d in vocabulary.documents if so and so in d[NUMBER_INDEX]]
+        for key, name in partial_matches[:limit]:
+            add(DocumentMatch(key, name, "number"))
+        if not partial_matches:
             # Không có số hiệu nào nhưng có thể người dùng gõ tên kèm số sai.
             pass
 
     # ③ tên (chỉ khi không tìm được gì bằng số hiệu)
-    if not khop:
-        for cum in cum_ten:
-            cum_khong_dau = strip_accents(cum).strip()
-            if len(cum_khong_dau) < 3:
+    if not matches:
+        for phrase in name_phrases:
+            normalized_phrase = strip_accents(phrase).strip()
+            if len(normalized_phrase) < 3:
                 continue
-            for key, ten in tu_dien.documents:
-                if cum_khong_dau in strip_accents(ten):
-                    them(DocumentMatch(key, ten, "name"))
-                if len(khop) >= gioi_han:
+            for key, name in vocabulary.documents:
+                if normalized_phrase in strip_accents(name):
+                    add(DocumentMatch(key, name, "name"))
+                if len(matches) >= limit:
                     break
 
-    if not khop:
-        thieu = so_hieu or cum_ten
-        return DocumentResolution(missing=list(thieu))
+    if not matches:
+        missing = document_numbers_found or name_phrases
+        return DocumentResolution(missing=list(missing))
 
-    danh_sach = list(khop.values())
-    if len(danh_sach) == 1:
-        return DocumentResolution(unique=danh_sach[0])
+    candidates = list(matches.values())
+    if len(candidates) == 1:
+        return DocumentResolution(unique=candidates[0])
 
     # Nhiều văn bản cùng khớp tên: xếp văn bản có cụm tên xuất hiện **sớm nhất** lên
     # trước (tên thường bắt đầu bằng "Luật Đất đai …"), rồi tới tên ngắn hơn. Nhờ vậy
     # "Luật Đất đai" đứng đầu danh sách thay vì bị chôn giữa 11 kết quả.
-    cum_khong_dau = [
-        strip_accents(c).strip() for c in cum_ten if len(strip_accents(c).strip()) >= 3
+    normalized_phrase = [
+        strip_accents(c).strip() for c in name_phrases if len(strip_accents(c).strip()) >= 3
     ]
 
-    def diem_xep_hang(m: DocumentMatch) -> tuple[int, int, str]:
-        ten = strip_accents(m.name)
-        vi_tri = min((ten.find(c) for c in cum_khong_dau if c in ten), default=10_000)
-        return (vi_tri, len(m.name), m.key)
+    def rank_score(m: DocumentMatch) -> tuple[int, int, str]:
+        name = strip_accents(m.name)
+        position = min((name.find(c) for c in normalized_phrase if c in name), default=10_000)
+        return (position, len(m.name), m.key)
 
-    danh_sach.sort(key=diem_xep_hang)
-    return DocumentResolution(candidates=danh_sach)
+    candidates.sort(key=rank_score)
+    return DocumentResolution(candidates=candidates)
 
 
 def _match_decisions(
-    question: str, tu_dien: Vocabulary, *, gioi_han: int = 20
+    question: str, vocabulary: Vocabulary, *, limit: int = 20
 ) -> DocumentResolution:
     """Tìm quyết định ban hành trong câu, tách khỏi văn bản pháp lý.
 
     Chỉ khớp số hiệu (không khớp tên) vì dữ liệu hiện chỉ có số quyết định.
     Không khớp mờ: một số sai phải báo không có, không đoán quyết định gần nhất.
     """
-    so_hieu = document_numbers(question)
-    if not so_hieu:
+    document_numbers_found = document_numbers(question)
+    if not document_numbers_found:
         return DocumentResolution()
 
-    khop: dict[str, DocumentMatch] = {}
-    for so in so_hieu:
-        truc_tiep = [d for d in tu_dien.decisions if d[0] == so]
-        if truc_tiep:
-            for key, ten in truc_tiep:
-                khop.setdefault(key, DocumentMatch(key, ten, "number", "decision"))
+    matches: dict[str, DocumentMatch] = {}
+    for so in document_numbers_found:
+        exact_matches = [d for d in vocabulary.decisions if d[0] == so]
+        if exact_matches:
+            for key, name in exact_matches:
+                matches.setdefault(key, DocumentMatch(key, name, "number", "decision"))
             continue
-        mot_phan = [d for d in tu_dien.decisions if so and so in d[0]]
-        for key, ten in mot_phan[:gioi_han]:
-            khop.setdefault(key, DocumentMatch(key, ten, "number", "decision"))
+        partial_matches = [d for d in vocabulary.decisions if so and so in d[0]]
+        for key, name in partial_matches[:limit]:
+            matches.setdefault(key, DocumentMatch(key, name, "number", "decision"))
 
-    if not khop:
-        return DocumentResolution(missing=so_hieu)
-    danh_sach = sorted(khop.values(), key=lambda item: item.key)
-    if len(danh_sach) == 1:
-        return DocumentResolution(unique=danh_sach[0])
-    return DocumentResolution(candidates=danh_sach)
+    if not matches:
+        return DocumentResolution(missing=document_numbers_found)
+    candidates = sorted(matches.values(), key=lambda item: item.key)
+    if len(candidates) == 1:
+        return DocumentResolution(unique=candidates[0])
+    return DocumentResolution(candidates=candidates)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -433,27 +435,27 @@ def _agency_core_tokens(name: str) -> set[str]:
     }
 
 
-def _khop_co_quan(tu_cau: tuple[str, ...], ten: str) -> bool:
+def _match_agency(question_tokens: tuple[str, ...], agency_name: str) -> bool:
     """Khớp cơ quan theo **phần lõi** của tên, không theo toàn chuỗi.
 
     ``"UBND tỉnh Gia Lai"`` và ``"Ủy ban tỉnh Gia Lai"`` có chung lõi
     ``{"gia", "lai"}``. Tên quá ngắn như ``"Bộ"`` không có lõi nên không khớp,
     tránh trường hợp "Bộ" đè lên "Đường bộ".
     """
-    tokens = _tokens(ten)
+    tokens = _tokens(agency_name)
     # Phân biệt Bộ với Sở: hai tên có thể cùng lõi "công thương", nhưng
     # "Bộ Công Thương" không được khớp với câu chỉ nói "Sở Công Thương"
     # và ngược lại. Đây là khác biệt cấp cơ quan, không phải từ khoá thủ tục.
-    if tokens and tokens[0] in {"bo", "so"} and tokens[0] not in tu_cau:
+    if tokens and tokens[0] in {"bo", "so"} and tokens[0] not in question_tokens:
         return False
-    core = _agency_core_tokens(ten)
-    return len(core) >= 2 and core <= set(tu_cau)
+    core = _agency_core_tokens(agency_name)
+    return len(core) >= 2 and core <= set(question_tokens)
 
 
 def _match_entities(
-    question: str, tu_dien: Vocabulary
+    question: str, vocabulary: Vocabulary
 ) -> tuple[EntityMatch | None, list[EntityMatch]]:
-    """Tìm thực thể đóng trong câu. Trả ``(duy_nhat, không_rõ)``.
+    """Tìm thực thể đóng trong câu. Trả ``(deduped, không_rõ)``.
 
     Quy tắc: khớp theo **cụm từ liền** trên câu đã bỏ dấu; nhiều ứng viên thì **chuỗi
     dài nhất thắng** (cụ thể nhất). Nếu vẫn còn ≥2 ứng viên cùng độ dài → coi là **mơ
@@ -463,53 +465,53 @@ def _match_entities(
     khớp một phần nhãn nhóm ``Tư pháp và Bổ trợ tư pháp``. Lấy chuỗi dài nhất trong
     **cùng một loại** mới đúng; khác loại thì ưu tiên cơ quan vì đó là thực thể hẹp hơn.
     """
-    tu_cau = _tokens(question)
-    ung_vien: list[EntityMatch] = []
+    question_tokens = _tokens(question)
+    candidates: list[EntityMatch] = []
 
-    for ten in tu_dien.co_quan:
-        if _khop_cum(tu_cau, ten) or _khop_co_quan(tu_cau, ten):
-            ung_vien.append(EntityMatch("co_quan", ten, ten))
-    for ten in tu_dien.linh_vuc:
-        if _khop_cum(tu_cau, ten):
-            ung_vien.append(EntityMatch("linh_vuc", ten, ten))
-    for ten in tu_dien.cap:
-        if _khop_cum(tu_cau, ten):
-            ung_vien.append(EntityMatch("cap", ten, ten))
-    for slug, nhan in tu_dien.domain_group:
-        if _khop_cum(tu_cau, nhan) or _khop_cum(tu_cau, slug):
-            ung_vien.append(EntityMatch("domain_group", slug, nhan))
+    for name in vocabulary.co_quan:
+        if _match_phrase(question_tokens, name) or _match_agency(question_tokens, name):
+            candidates.append(EntityMatch("co_quan", name, name))
+    for name in vocabulary.linh_vuc:
+        if _match_phrase(question_tokens, name):
+            candidates.append(EntityMatch("linh_vuc", name, name))
+    for name in vocabulary.cap:
+        if _match_phrase(question_tokens, name):
+            candidates.append(EntityMatch("cap", name, name))
+    for slug, label in vocabulary.domain_group:
+        if _match_phrase(question_tokens, label) or _match_phrase(question_tokens, slug):
+            candidates.append(EntityMatch("domain_group", slug, label))
 
-    if not ung_vien:
+    if not candidates:
         return None, []
 
     # Ưu tiên cụm khớp **dài nhất** trước; chỉ khi cùng độ dài mới ưu tiên cơ quan.
     # Trước đây cơ quan luôn thắng nên "Bộ" (một cơ quan) đè lên "Đường bộ" (lĩnh vực),
     # khiến câu hỏi theo lĩnh vực bị định tuyến sai.
-    ung_vien.sort(
+    candidates.sort(
         key=lambda m: (-len(strip_accents(m.label)), m.kind != "co_quan")
     )
     # Cùng một cơ quan có thể xuất hiện với nhiều biến thể hoa/thường
     # ("Bộ Công Thương" / "Bộ Công thương"). Giữ biến thể đầu tiên để không
     # biến một câu rõ ràng thành câu hỏi lại; Graph dùng đúng tên canonical.
-    da_co: set[tuple[str, str]] = set()
-    duy_nhat: list[EntityMatch] = []
-    for item in ung_vien:
+    seen: set[tuple[str, str]] = set()
+    deduped: list[EntityMatch] = []
+    for item in candidates:
         key = (item.kind, strip_accents(item.label).casefold())
-        if key in da_co:
+        if key in seen:
             continue
-        da_co.add(key)
-        duy_nhat.append(item)
-    ung_vien = duy_nhat
-    tot_nhat = ung_vien[0]
-    cung_hang = [
+        seen.add(key)
+        deduped.append(item)
+    candidates = deduped
+    best = candidates[0]
+    same_rank = [
         m
-        for m in ung_vien
-        if m.kind == tot_nhat.kind
-        and len(strip_accents(m.label)) == len(strip_accents(tot_nhat.label))
+        for m in candidates
+        if m.kind == best.kind
+        and len(strip_accents(m.label)) == len(strip_accents(best.label))
     ]
-    if len({m.value for m in cung_hang}) == 1:
-        return tot_nhat, []
-    return None, cung_hang
+    if len({m.value for m in same_rank}) == 1:
+        return best, []
+    return None, same_rank
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -604,7 +606,7 @@ INTENTS: tuple[IntentSpec, ...] = (
         intent="TOP_DOCUMENTS",
         title="Văn bản làm căn cứ cho nhiều thủ tục nhất",
         template="TOP_DOCUMENTS",
-        # Viết dạng **liền** vì ``_khop_cum`` đòi các từ đứng cạnh nhau.
+        # Viết dạng **liền** vì ``_match_phrase`` đòi các từ đứng cạnh nhau.
         each_of=(("nhieu nhat", "nhieu thu tuc nhat"), ("van ban",)),
         empty="Chưa ghi nhận văn bản pháp lý nào.",
     ),
@@ -881,7 +883,7 @@ def _tokens(text: str) -> tuple[str, ...]:
     return tuple(_TOKEN.findall(strip_accents(text)))
 
 
-def _khop_cum(tu_cau: tuple[str, ...], cum: str) -> bool:
+def _match_phrase(question_tokens: tuple[str, ...], phrase: str) -> bool:
     """Cụm có xuất hiện **liền nhau** trong câu không.
 
     Vì sao phải liền nhau, không phải chỉ "có đủ các từ": đo được một khớp sai thật.
@@ -893,35 +895,35 @@ def _khop_cum(tu_cau: tuple[str, ...], cum: str) -> bool:
     Đòi liền nhau thì *"thủ tục nào"* chỉ khớp khi thật sự là cụm đó. Đổi lại, các cụm
     từ khoá phải viết đúng dạng liền (xem ``TOP_DOCUMENTS``).
     """
-    kim = _tokens(cum)
+    kim = _tokens(phrase)
     if not kim:
         return False
     n = len(kim)
-    return any(tu_cau[i : i + n] == kim for i in range(len(tu_cau) - n + 1))
+    return any(question_tokens[i : i + n] == kim for i in range(len(question_tokens) - n + 1))
 
 
-def _khop_tu_khoa(spec: IntentSpec, tu_cau: tuple[str, ...]) -> bool:
+def _match_keywords(spec: IntentSpec, question_tokens: tuple[str, ...]) -> bool:
     """Spec có khớp **từ khoá** của câu không — chưa xét tham số bắt buộc."""
     if not (spec.any_of or spec.all_of or spec.each_of):
         # Intent cấu trúc (ví dụ PROCEDURES_BY_DECISION) chỉ được planner chọn;
         # không tham gia phân loại từ khoá.
         return False
-    if spec.all_of and not all(_khop_cum(tu_cau, x) for x in spec.all_of):
+    if spec.all_of and not all(_match_phrase(question_tokens, x) for x in spec.all_of):
         return False
-    if spec.any_of and not any(_khop_cum(tu_cau, x) for x in spec.any_of):
+    if spec.any_of and not any(_match_phrase(question_tokens, x) for x in spec.any_of):
         return False
-    for nhom in spec.each_of:
-        if not any(_khop_cum(tu_cau, x) for x in nhom):
+    for group in spec.each_of:
+        if not any(_match_phrase(question_tokens, x) for x in group):
             return False
     return True
 
 
-def _co_khop_tu_khoa(spec: IntentSpec) -> bool:
+def _has_keyword_match(spec: IntentSpec) -> bool:
     """Spec có khai báo từ khoá nào không (để loại ``SUBGRAPH`` khỏi suy luận)."""
     return bool(spec.any_of or spec.all_of or spec.each_of)
 
 
-def _co_san(
+def _is_available(
     *,
     has_code: bool = False,
     has_document: bool = False,
@@ -947,7 +949,7 @@ def _co_san(
     return ra
 
 
-_LOAI_TOI_THAM_SO = {
+_ENTITY_KIND_TO_PARAM = {
     "co_quan": "agency",
     "cap": "level",
     "linh_vuc": "field",
@@ -963,7 +965,7 @@ def classify(
     entity: EntityMatch | None = None,
 ) -> IntentSpec | None:
     """Chọn spec đầu tiên khớp **và đủ tham số**. Không có → ``None``."""
-    co_san = _co_san(
+    available = _is_available(
         has_code=has_code,
         has_document=has_document,
         has_agency=bool(entity and entity.kind == "co_quan"),
@@ -971,20 +973,20 @@ def classify(
         has_field=bool(entity and entity.kind == "linh_vuc"),
         has_group=bool(entity and entity.kind == "domain_group"),
     )
-    tu_cau = _tokens(question)
+    question_tokens = _tokens(question)
 
     for spec in INTENTS:
-        if any(x not in co_san for x in spec.needs):
+        if any(x not in available for x in spec.needs):
             continue
-        if not _khop_tu_khoa(spec, tu_cau):
+        if not _match_keywords(spec, question_tokens):
             continue
         # Spec cần thực thể thì thực thể đó phải **đúng loại** — tránh trường hợp có
         # "Cấp xã" trong câu mà lại chạy template cơ quan.
         if "agency" in spec.needs or "level" in spec.needs:
-            if entity is None or _LOAI_TOI_THAM_SO.get(entity.kind) not in spec.needs:
+            if entity is None or _ENTITY_KIND_TO_PARAM.get(entity.kind) not in spec.needs:
                 continue
         if "field" in spec.needs or "group" in spec.needs:
-            if entity is None or _LOAI_TOI_THAM_SO.get(entity.kind) not in spec.needs:
+            if entity is None or _ENTITY_KIND_TO_PARAM.get(entity.kind) not in spec.needs:
                 continue
         return spec
 
@@ -994,15 +996,15 @@ def classify(
     #
     # Đây là **dự phòng cấu trúc**, không phải đoán nghĩa: hai điều kiện đều kiểm được — đại từ
     # nghi vấn dạng liệt kê, và thực thể đóng đã khớp.
-    if la_cau_hoi_liet_ke(question):
-        return _spec_liet_ke(entity)
+    if is_list_question(question):
+        return _list_spec(entity)
     return None
 
 
 #: Dấu hiệu **cấu trúc** của câu hỏi liệt kê: "thủ tục nào", "những thủ tục", "bao nhiêu thủ
 #: tục". Đây là dấu hiệu ngữ pháp (đại từ nghi vấn + danh từ), không phải danh sách động từ
 #: nghiệp vụ — nhờ vậy không phải thêm mẫu mỗi lần gặp cách nói mới.
-DAU_HIEU_LIET_KE: tuple[str, ...] = (
+LIST_QUESTION_SIGNALS: tuple[str, ...] = (
     "thu tuc nao",
     "thu tuc gi",
     "nhung thu tuc",
@@ -1012,7 +1014,7 @@ DAU_HIEU_LIET_KE: tuple[str, ...] = (
 )
 
 #: Loại thực thể → intent liệt kê tương ứng.
-LIET_KE_THEO_LOAI: dict[str, str] = {
+LIST_INTENT_BY_TYPE: dict[str, str] = {
     "co_quan": "PROCEDURES_BY_AGENCY",
     "cap": "PROCEDURES_BY_LEVEL",
     "linh_vuc": "PROCEDURES_BY_FIELD",
@@ -1020,24 +1022,24 @@ LIET_KE_THEO_LOAI: dict[str, str] = {
 }
 
 
-def la_cau_hoi_liet_ke(question: str) -> bool:
+def is_list_question(question: str) -> bool:
     """Câu hỏi có phải dạng **xin danh sách** thủ tục không.
 
     Chỉ dùng khi không spec nào khớp: nếu câu đã khớp một quan hệ cụ thể thì quan hệ đó mới là
     điều người dùng hỏi.
     """
-    tu_cau = _tokens(question)
-    return any(_khop_cum(tu_cau, x) for x in DAU_HIEU_LIET_KE)
+    question_tokens = _tokens(question)
+    return any(_match_phrase(question_tokens, x) for x in LIST_QUESTION_SIGNALS)
 
 
-def _spec_liet_ke(entity: EntityMatch | None) -> IntentSpec | None:
+def _list_spec(entity: EntityMatch | None) -> IntentSpec | None:
     """Spec liệt kê ứng với loại thực thể đã khớp."""
     if entity is None:
         return None
-    ten = LIET_KE_THEO_LOAI.get(entity.kind)
-    if not ten:
+    intent_name = LIST_INTENT_BY_TYPE.get(entity.kind)
+    if not intent_name:
         return None
-    return next((s for s in INTENTS if s.intent == ten), None)
+    return next((s for s in INTENTS if s.intent == intent_name), None)
 
 
 #: Số phần tối đa khi một câu hỏi có nhiều ý. Quá 4 thì câu trả lời dài, người đọc bỏ.
@@ -1065,7 +1067,7 @@ def classify_all(
     vào mọi câu nhiều ý là biến câu trả lời thành đổ toàn cảnh. Nếu không khớp gì khác
     thì quay về :func:`classify` để giữ nguyên hành vi cũ (kể cả ``SUBGRAPH``).
     """
-    co_san = _co_san(
+    available = _is_available(
         has_code=has_code,
         has_document=has_document,
         has_agency=bool(entity and entity.kind == "co_quan"),
@@ -1073,28 +1075,28 @@ def classify_all(
         has_field=bool(entity and entity.kind == "linh_vuc"),
         has_group=bool(entity and entity.kind == "domain_group"),
     )
-    tu_cau = _tokens(question)
-    ra: list[IntentSpec] = []
+    question_tokens = _tokens(question)
+    matches: list[IntentSpec] = []
 
     for spec in INTENTS:
-        if not _co_khop_tu_khoa(spec):
+        if not _has_keyword_match(spec):
             continue
-        if any(x not in co_san for x in spec.needs):
+        if any(x not in available for x in spec.needs):
             continue
-        if not _khop_tu_khoa(spec, tu_cau):
+        if not _match_keywords(spec, question_tokens):
             continue
-        can_thuc_the = {"agency", "level", "field", "group"}
-        if can_thuc_the & set(spec.needs):
-            if entity is None or _LOAI_TOI_THAM_SO.get(entity.kind) not in spec.needs:
+        entity_kinds = {"agency", "level", "field", "group"}
+        if entity_kinds & set(spec.needs):
+            if entity is None or _ENTITY_KIND_TO_PARAM.get(entity.kind) not in spec.needs:
                 continue
-        ra.append(spec)
-        if len(ra) >= MAX_PARTS:
+        matches.append(spec)
+        if len(matches) >= MAX_PARTS:
             break
 
-    if ra:
-        return ra
-    mot = classify(question, has_code=has_code, has_document=has_document, entity=entity)
-    return [mot] if mot is not None else []
+    if matches:
+        return matches
+    fallback = classify(question, has_code=has_code, has_document=has_document, entity=entity)
+    return [fallback] if fallback is not None else []
 
 
 def _specs_for_facets(
@@ -1161,7 +1163,7 @@ def _specs_for_facets(
 #: Chỉ nhận cụm **có chữ "cấp"** hoặc tên cấp đứng riêng trong câu hỏi dạng liệt kê. Cố ý
 #: không nhận mỗi chữ "huyện"/"xã" trần: chúng xuất hiện trong tên cơ quan ("UBND huyện…")
 #: và trong tên thủ tục, nên nhận bừa sẽ biến câu hỏi về một thủ tục cụ thể thành câu hỏi cấp.
-CAP_ALIASES: tuple[tuple[str, str], ...] = (
+LEVEL_ALIASES: tuple[tuple[str, str], ...] = (
     ("cap trung uong", "Cấp bộ"),
     ("cap bo", "Cấp bộ"),
     ("cap tinh", "Cấp tỉnh"),
@@ -1174,19 +1176,19 @@ CAP_ALIASES: tuple[tuple[str, str], ...] = (
 )
 
 
-def cap_chua_ghi_nhan(question: str, tu_dien: Vocabulary) -> str:
+def unknown_level(question: str, vocabulary: Vocabulary) -> str:
     """Cấp hành chính mà câu hỏi nêu **nhưng dữ liệu không có**. ``""`` = không kết luận.
 
     Đây là luật "chưa ghi nhận ≠ không có": người dùng hỏi đúng một cấp có thật trong hệ thống
     hành chính, nhưng bộ dữ liệu 49 thủ tục của Gia Lai chưa có cấp đó. Trả lời *"chưa ghi
     nhận"* đúng hơn hẳn việc mời họ chọn một thủ tục không liên quan.
     """
-    tu_cau = _tokens(question)
-    for cach_noi, chuan in CAP_ALIASES:
-        if not _khop_cum(tu_cau, cach_noi):
+    question_tokens = _tokens(question)
+    for phrase, level in LEVEL_ALIASES:
+        if not _match_phrase(question_tokens, phrase):
             continue
-        if chuan not in tu_dien.cap:
-            return chuan
+        if level not in vocabulary.cap:
+            return level
         # Có trong dữ liệu thì để ``PROCEDURES_BY_LEVEL`` xử lý — không kết luận ở đây.
         return ""
     return ""
@@ -1199,7 +1201,7 @@ match_entities = _match_entities
 
 def has_phrase(question: str, phrase: str) -> bool:
     """Câu có chứa cụm từ này không — so theo **từ**, bỏ dấu, đòi các từ đứng liền nhau."""
-    return _khop_cum(_tokens(question), phrase)
+    return _match_phrase(_tokens(question), phrase)
 
 
 def phrase_position(question: str, phrase: str) -> int:
@@ -1209,13 +1211,13 @@ def phrase_position(question: str, phrase: str) -> int:
     Thủ tục này cần gì?"* có tiền ngữ **trước** đại từ, còn *"Thủ tục này cần gì?"* thì không.
     Hai câu khác nhau hoàn toàn về cách xử lý.
     """
-    tu_cau = _tokens(question)
+    question_tokens = _tokens(question)
     # ``_tokens`` trả **tuple**; so với ``list`` thì luôn sai (đây là lỗi đã mắc).
-    tu_cum = tuple(phrase.split())
-    if not tu_cum:
+    phrase_tokens = tuple(phrase.split())
+    if not phrase_tokens:
         return -1
-    for i in range(len(tu_cau) - len(tu_cum) + 1):
-        if tu_cau[i : i + len(tu_cum)] == tu_cum:
+    for i in range(len(question_tokens) - len(phrase_tokens) + 1):
+        if question_tokens[i : i + len(phrase_tokens)] == phrase_tokens:
             return i
     return -1
 
@@ -1254,7 +1256,7 @@ def demonstrative_position(question: str) -> int:
     return -1
 
 
-def intent_thieu_dinh_danh(
+def missing_identity_intent(
     question: str, *, has_code: bool, has_document: bool
 ) -> IntentSpec | None:
     """Spec **khớp từ khoá** nhưng thiếu tham số định danh.
@@ -1268,17 +1270,17 @@ def intent_thieu_dinh_danh(
     trả ``None`` từ :func:`classify`, thông báo sẽ nói *"không khớp loại câu hỏi quan
     hệ nào"* — **sai**, và người dùng sẽ tưởng nhánh graph không hỗ trợ loại câu này.
     """
-    co_san = _co_san(has_code=has_code, has_document=has_document)
-    tu_cau = _tokens(question)
+    available = _is_available(has_code=has_code, has_document=has_document)
+    question_tokens = _tokens(question)
 
     for spec in INTENTS:
         # Spec **không có từ khoá** (SUBGRAPH) khớp mọi câu, nên không được dùng để
         # kết luận "câu này thuộc loại quan hệ X". Bỏ qua để thông báo không nói sai.
-        if not _co_khop_tu_khoa(spec):
+        if not _has_keyword_match(spec):
             continue
-        if not _khop_tu_khoa(spec, tu_cau):
+        if not _match_keywords(spec, question_tokens):
             continue
-        if any(x not in co_san for x in spec.needs):
+        if any(x not in available for x in spec.needs):
             return spec
     return None
 
@@ -1310,7 +1312,7 @@ _CLAUSE_SEP = re.compile(
 #: ``"thu tuc 1.001699 do ai ban hanh"`` thành ``"thu tuc 1"`` + ``"001699 do ai…"``.
 #: Tách giữa mã làm mất cụm từ khoá bắc qua chỗ cắt (``"cấp nào"`` nằm vắt hai mệnh đề
 #: thì không mệnh đề nào khớp). Ký tự ``\x00`` không xuất hiện trong câu người dùng.
-_CHAM_TRONG_SO = re.compile(r"(?<=\d)\.(?=\d)")
+_DECIMAL_DOT_PATTERN = re.compile(r"(?<=\d)\.(?=\d)")
 
 
 def _clauses(question: str) -> list[str]:
@@ -1318,13 +1320,13 @@ def _clauses(question: str) -> list[str]:
 
     Dấu chấm **giữa hai chữ số** được bảo vệ để không chẻ đôi mã thủ tục/văn bản.
     """
-    phang = _CHAM_TRONG_SO.sub("\x00", strip_accents(question))
-    return [c.replace("\x00", ".").strip() for c in _CLAUSE_SEP.split(phang) if c and c.strip()]
+    flattened = _DECIMAL_DOT_PATTERN.sub("\x00", strip_accents(question))
+    return [c.replace("\x00", ".").strip() for c in _CLAUSE_SEP.split(flattened) if c and c.strip()]
 
 
 def _is_interrogative(clause: str) -> bool:
-    tu = _tokens(clause)
-    return any(_khop_cum(tu, x) for x in INTERROGATIVES)
+    tokens = _tokens(clause)
+    return any(_match_phrase(tokens, x) for x in INTERROGATIVES)
 
 
 def count_asks(question: str) -> int:
@@ -1359,23 +1361,23 @@ def count_asks(question: str) -> int:
     Đếm **dư** thì vô hại (chỉ tốn thêm một lượt phân loại, và vẫn phải qua điều kiện
     "dựng được ≥2 phần" mới ghép); đếm **thiếu** mới là lỗi thật. Nên thà đếm dư.
     """
-    so = 0
-    for menh_de in _clauses(question):
-        tu = _tokens(menh_de)
-        if any(_khop_cum(tu, x) for x in RELATION_SIGNALS):
-            so += 1
-    return max(so, 1)
+    count = 0
+    for clause in _clauses(question):
+        tokens = _tokens(clause)
+        if any(_match_phrase(tokens, x) for x in RELATION_SIGNALS):
+            count += 1
+    return max(count, 1)
 
 
 def _relation_signals() -> tuple[str, ...]:
     """Mọi cụm từ khoá của mọi intent — dùng để biết mệnh đề đang hỏi **quan hệ**."""
-    ra: set[str] = set()
+    signals: set[str] = set()
     for spec in INTENTS:
-        ra.update(spec.any_of)
-        ra.update(spec.all_of)
-        for nhom in spec.each_of:
-            ra.update(nhom)
-    return tuple(sorted(ra))
+        signals.update(spec.any_of)
+        signals.update(spec.all_of)
+        for group in spec.each_of:
+            signals.update(group)
+    return tuple(sorted(signals))
 
 
 RELATION_SIGNALS: tuple[str, ...] = _relation_signals()
@@ -1416,10 +1418,10 @@ def is_content_question(question: str) -> bool:
     Nếu câu không có mệnh đề hỏi nào (kiểu *"Trình tự thực hiện thủ tục 1.115374"*) thì
     quay lại quét toàn câu — vẫn từ chối đúng như trước.
     """
-    menh_de = [c for c in _clauses(question) if _is_interrogative(c)]
-    for menh_de_xet in menh_de or [question]:
-        tu = _tokens(menh_de_xet)
-        if not any(_khop_cum(tu, x) for x in CONTENT_SIGNALS):
+    clause = [c for c in _clauses(question) if _is_interrogative(c)]
+    for candidate_clause in clause or [question]:
+        tokens = _tokens(candidate_clause)
+        if not any(_match_phrase(tokens, x) for x in CONTENT_SIGNALS):
             continue
         # Không xét "cùng mệnh đề có tín hiệu quan hệ thì quan hệ thắng" nữa.
         #
@@ -1445,7 +1447,10 @@ def is_content_question(question: str) -> bool:
 #:
 #: ``__LIMIT__`` vẫn được thay bằng số nguyên đã kiểm từ plan của hệ thống; mọi mảnh ghép
 #: khác đều là hằng số đã đối chiếu allowlist lúc import.
-TEMPLATES: dict[str, str] = {ten: graph_shapes.template_for(ten) for ten in graph_shapes.SHAPES}
+TEMPLATES: dict[str, str] = {
+    intent_name: graph_shapes.template_for(intent_name)
+    for intent_name in graph_shapes.SHAPES
+}
 
 #: Câu đếm tổng cho nhóm template trả **danh sách thủ tục** — để câu trả lời nói được
 #: "có 37 thủ tục" thay vì chỉ hiện 20 dòng đầu rồi im.
@@ -1453,7 +1458,9 @@ TEMPLATES: dict[str, str] = {ten: graph_shapes.template_for(ten) for ten in grap
 #: Chạy thành truy vấn thứ hai (~12 ms), chỉ với nhóm template này. Đổi lại, người dùng
 #: biết chính xác quy mô kết quả — điều hybrid không bao giờ làm được.
 COUNT_TEMPLATES: dict[str, str] = {
-    ten: cau for ten in graph_shapes.SHAPES if (cau := graph_shapes.count_for(ten)) is not None
+    intent_name: count_sql
+    for intent_name in graph_shapes.SHAPES
+    if (count_sql := graph_shapes.count_for(intent_name)) is not None
 }
 
 #: Cột hiển thị: ``(khoá, nhãn, tách chuỗi ", ")``.
@@ -1741,7 +1748,7 @@ def build_plan(
         logger.error("Template không tồn tại trong allowlist: %r", spec.template)
         return None
 
-    so = max(1, min(int(limit), MAX_LIMIT))
+    safe_limit = max(1, min(int(limit), MAX_LIMIT))
     params: dict[str, Any] = {"run_id": settings.neo4j_run_id}
 
     if "code" in spec.needs:
@@ -1758,23 +1765,23 @@ def build_plan(
         params["component_code"] = component_code
 
     # Tham số lấy từ thực thể đóng đã khớp trong RAM.
-    tham_so_thuc_the = {
+    entity_params = {
         "agency": "agency",
         "level": "cap",
         "field": "linh_vuc",
         "group": "domain_group",
     }
-    for nhu_cau, ten_tham_so in tham_so_thuc_the.items():
-        if nhu_cau in spec.needs:
+    for need, param_name in entity_params.items():
+        if need in spec.needs:
             if entity is None:
                 return None
-            params[ten_tham_so] = entity.value
+            params[param_name] = entity.value
 
     return GraphQueryPlan(
         intent=spec.intent,
         template=spec.template,
         params=params,
-        limit=so,
+        limit=safe_limit,
         title=spec.title,
         empty=spec.empty,
     )
@@ -1786,66 +1793,68 @@ def build_plan(
 
 #: Tên văn bản pháp lý rất dài (300–600 ký tự). Hiển thị nguyên văn thì không đọc được;
 #: cắt chỉ để **hiển thị**, số hiệu vẫn nguyên vẹn để tra cứu.
-TEN_VAN_BAN_TOI_DA = 130
+MAX_DOCUMENT_NAME_LENGTH = 130
 
 
-def _rut_gon(text: str, gioi_han: int = TEN_VAN_BAN_TOI_DA) -> str:
-    gon = " ".join(str(text).split())
-    if len(gon) <= gioi_han:
-        return gon
-    cat = gon[:gioi_han]
-    vi_tri = cat.rfind(" ")
-    if vi_tri > gioi_han // 2:
-        cat = cat[:vi_tri]
-    return cat.rstrip(",;:.") + "…"
+def _shorten(text: str, limit: int = MAX_DOCUMENT_NAME_LENGTH) -> str:
+    compact = " ".join(str(text).split())
+    if len(compact) <= limit:
+        return compact
+    truncated = compact[:limit]
+    position = truncated.rfind(" ")
+    if position > limit // 2:
+        truncated = truncated[:position]
+    return truncated.rstrip(",;:.") + "…"
 
 
-def _nhan_quan_he(gia_tri: str) -> str:
-    if gia_tri in RELATION_LABELS:
-        return RELATION_LABELS[gia_tri]
-    if gia_tri in NODE_LABELS:
-        return NODE_LABELS[gia_tri]
-    return gia_tri.replace("_", " ").capitalize()
+def _relation_label(value: str) -> str:
+    if value in RELATION_LABELS:
+        return RELATION_LABELS[value]
+    if value in NODE_LABELS:
+        return NODE_LABELS[value]
+    return value.replace("_", " ").capitalize()
 
 
-def _la_slug(gia_tri: str) -> bool:
+def _is_slug(value: str) -> bool:
     """Có phải slug ``DomainGroup`` kiểu ``'11. TU_PHAP_BO_TRO'`` không."""
-    return bool(gia_tri) and gia_tri[0].isdigit() and ". " in gia_tri
+    return bool(value) and value[0].isdigit() and ". " in value
 
 
-def _nhan_slug(gia_tri: str, tu_dien: Vocabulary | None) -> str:
+def _slug_label(value: str, vocabulary: Vocabulary | None) -> str:
     """Slug → nhãn thân thiện. Không có trong từ điển thì làm sạch tại chỗ."""
-    if tu_dien is not None:
-        for slug, nhan in tu_dien.domain_group:
-            if slug == gia_tri:
-                return nhan
-    return _domain_label(gia_tri)
+    if vocabulary is not None:
+        for slug, label in vocabulary.domain_group:
+            if slug == value:
+                return label
+    return _domain_label(value)
 
 
-def _nhan_gia_tri(template: str, cot: str, gia_tri: Any, tu_dien: Vocabulary | None) -> str:
+def _value_label(
+    template: str, column: str, value: Any, vocabulary: Vocabulary | None
+) -> str:
     """Đổi giá trị thô sang dạng đọc được, tuỳ cột và template.
 
     Nhận ``Any`` vì Cypher có thể trả **danh sách** — ``collect(DISTINCT type(e))`` ở
     template ``PROCEDURES_BY_AGENCY``. Nếu ép ``str()`` trước thì ra
     ``"['BAN_HANH_BOI']"`` và nhãn thành rác.
     """
-    if isinstance(gia_tri, (list, tuple)):
-        nhan = [_nhan_quan_he(str(x)) for x in gia_tri if str(x)]
-        return ", ".join(nhan)
+    if isinstance(value, (list, tuple)):
+        labels = [_relation_label(str(x)) for x in value if str(x)]
+        return ", ".join(labels)
 
-    chuoi = "" if gia_tri is None else str(gia_tri)
+    text = "" if value is None else str(value)
 
-    if cot in {"vai_tro", "loai", "quan_he", "nhan"}:
-        return _nhan_quan_he(chuoi)
+    if column in {"vai_tro", "loai", "quan_he", "nhan"}:
+        return _relation_label(text)
 
     # ``DomainGroup`` lưu slug ở mọi template (không chỉ CLASSIFY) — in slug thô ra là
     # không đọc được.
-    if _la_slug(chuoi):
-        return _nhan_slug(chuoi, tu_dien)
+    if _is_slug(text):
+        return _slug_label(text, vocabulary)
 
-    if cot in {"ten", "gia_tri"}:
-        return _rut_gon(chuoi)
-    return chuoi
+    if column in {"ten", "gia_tri"}:
+        return _shorten(text)
+    return text
 
 
 def normalize_rows(
@@ -1853,7 +1862,7 @@ def normalize_rows(
     raw: list[dict[str, Any]],
     tu_dien: Vocabulary | None,
 ) -> tuple[list[dict[str, str]], str]:
-    """Chuẩn hoá kết quả thô. Trả ``(rows, subject)``.
+    """Chuẩn hoá kết quả raw_values. Trả ``(rows, subject)``.
 
     Cột có cờ ``split`` được tách theo ``", "`` và **nhân bản phần còn lại của dòng** —
     nhờ vậy ``CoQuan`` bị nhồi 25 chi nhánh thành 25 dòng đọc được, và
@@ -1861,65 +1870,65 @@ def normalize_rows(
 
     ## Chỉ tách khi QUAN HỆ đó thật sự chứa danh sách
 
-    Không thể tách mọi cột ``gia_tri``: tên văn bản pháp lý **cũng có dấu phẩy**
-    (``"Luật số 43/2024/QH15, Luật số 47/2024/QH15"``) nên tách mù sẽ chẻ đôi tên văn
+    Không thể tách partọi cột ``value``: tên văn bản pháp lý **cũng có dấu phẩy**
+    (``"Luật số 43/2024/QH15, Luật số 47/2024/QH15"``) nên tách partù sẽ chẻ đôi tên văn
     bản — sai nội dung. Vì vậy việc tách do :data:`LIST_RELATIONSHIPS` quyết định: chỉ
-    những cạnh trỏ tới **danh sách cơ quan / cấp** mới tách.
+    những cạnh trỏ tới **danh sách cơ quan / cấp** partới tách.
     """
     subject = ""
-    da_chuan_hoa: list[dict[str, str]] = []
+    normalized_rows: list[dict[str, str]] = []
 
-    for dong in raw:
-        thô = {k: v for k, v in dong.items()}
+    for raw_row in raw:
+        raw_values = {k: v for k, v in raw_row.items()}
         if not subject:
-            subject = _rut_gon(str(thô.get("_subject") or ""), 150)
+            subject = _shorten(str(raw_values.get("_subject") or ""), 150)
 
-        # Quan hệ của dòng này (cột đầu tiên mang mã quan hệ: vai_tro / loai / quan_he).
+        # Quan hệ của dòng này (cột đầu tiên mang partã quan hệ: vai_tro / loai / quan_he).
         # ``vai_tro`` có thể là **danh sách** (``collect(DISTINCT type(e))``) nên phải
         # chuẩn hoá trước khi so với allowlist.
-        quan_he_tho = next(
-            (thô[k] for k in ("vai_tro", "loai", "quan_he") if thô.get(k)),
+        raw_relation = next(
+            (raw_values[k] for k in ("vai_tro", "loai", "quan_he") if raw_values.get(k)),
             "",
         )
-        if isinstance(quan_he_tho, (list, tuple)):
-            duoc_tach = any(str(x) in LIST_RELATIONSHIPS for x in quan_he_tho)
+        if isinstance(raw_relation, (list, tuple)):
+            should_split = any(str(x) in LIST_RELATIONSHIPS for x in raw_relation)
         else:
-            duoc_tach = str(quan_he_tho) in LIST_RELATIONSHIPS
+            should_split = str(raw_relation) in LIST_RELATIONSHIPS
 
-        phan_manh: list[dict[str, str]] = [{}]
-        for khoa, _nhan, tach in plan.columns:
-            gia_tri = thô.get(khoa)
-            if gia_tri is None:
+        fragment_rows: list[dict[str, str]] = [{}]
+        for key, _label, split in plan.columns:
+            value = raw_values.get(key)
+            if value is None:
                 continue
-            gia_tri = _nhan_gia_tri(plan.template, khoa, gia_tri, tu_dien)
-            if tach and duoc_tach:
-                manh = [p.strip() for p in str(gia_tri).split(", ") if p.strip()]
-                if not manh:
+            value = _value_label(plan.template, key, value, tu_dien)
+            if split and should_split:
+                parts = [p.strip() for p in str(value).split(", ") if p.strip()]
+                if not parts:
                     continue
-                moi: list[dict[str, str]] = []
-                for dong_con in phan_manh:
-                    for m in manh:
-                        ban = dict(dong_con)
-                        ban[khoa] = m
-                        moi.append(ban)
-                phan_manh = moi
+                next_rows: list[dict[str, str]] = []
+                for fragment in fragment_rows:
+                    for part in parts:
+                        copy_row = dict(fragment)
+                        copy_row[key] = part
+                        next_rows.append(copy_row)
+                fragment_rows = next_rows
             else:
-                for dong_con in phan_manh:
-                    dong_con[khoa] = gia_tri
+                for fragment in fragment_rows:
+                    fragment[key] = value
 
         # Giữ URL nguồn ngoài bảng cột hiển thị: cột này không dành cho câu trả lời
         # nhưng cần cho citation của từng dòng trong template danh sách.
-        if thô.get("detail_url"):
-            for dong_con in phan_manh:
-                dong_con.setdefault("detail_url", str(thô["detail_url"]))
+        if raw_values.get("detail_url"):
+            for fragment in fragment_rows:
+                fragment.setdefault("detail_url", str(raw_values["detail_url"]))
 
-        da_chuan_hoa.extend(phan_manh)
+        normalized_rows.extend(fragment_rows)
 
     # Chỉ giữ cột đã khai báo, để thứ tự hiển thị ổn định.
-    khoa = [c[0] for c in plan.columns]
-    if any("detail_url" in r for r in da_chuan_hoa):
-        khoa.append("detail_url")
-    return [{k: r[k] for k in khoa if k in r} for r in da_chuan_hoa], subject
+    key = [c[0] for c in plan.columns]
+    if any("detail_url" in row for row in normalized_rows):
+        key.append("detail_url")
+    return [{k: row[k] for k in key if k in row} for row in normalized_rows], subject
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1936,14 +1945,14 @@ def _run_cypher(plan: GraphQueryPlan) -> list[dict[str, Any]]:
     """
     from neo4j import RoutingControl
 
-    ket_qua = driver.execute_query(
+    result = driver.execute_query(
         plan.cypher,
         plan.params,
         database_=settings.neo4j_database,
         routing_=RoutingControl.READ,
         timeout=settings.neo4j_timeout,
     )
-    return [dict(r) for r in ket_qua.records]
+    return [dict(r) for r in result.records]
 
 
 def _procedure_detail_url(code: str) -> str:
@@ -1975,21 +1984,21 @@ def _run_count(plan: GraphQueryPlan) -> int:
     Tách khỏi :func:`_run_cypher` vì chỉ nhóm template trả *danh sách thủ tục* mới cần
     đếm — đổi lại người dùng biết chính xác "có 37 thủ tục" thay vì chỉ thấy 20 dòng đầu.
     """
-    cau = plan.count_cypher
-    if cau is None:
+    statement = plan.count_cypher
+    if statement is None:
         return 0
     from neo4j import RoutingControl
 
-    ket_qua = driver.execute_query(
-        cau,
+    result = driver.execute_query(
+        statement,
         plan.params,
         database_=settings.neo4j_database,
         routing_=RoutingControl.READ,
         timeout=settings.neo4j_timeout,
     )
-    if not ket_qua.records:
+    if not result.records:
         return 0
-    return int(ket_qua.records[0]["n"] or 0)
+    return int(result.records[0]["n"] or 0)
 
 
 async def _answer(
@@ -2006,19 +2015,19 @@ async def _answer(
     component_code: str | None = None,
 ) -> GraphEvidence:
     """Trả lời một câu hỏi graph. **Không bao giờ ném lỗi** — hỏng thì trả ``note``."""
-    bat_dau = time.perf_counter()
-    ma: str | None = None
+    started_at = time.perf_counter()
+    procedure_code: str | None = None
     doc_key: str = ""
 
-    def xong(ev: GraphEvidence) -> GraphEvidence:
-        code = str(ev.procedure_code or ma or "")
+    def finish(ev: GraphEvidence) -> GraphEvidence:
+        code = str(ev.procedure_code or procedure_code or "")
         if code and not ev.procedure_code:
             ev.procedure_code = code
         if code and not ev.detail_url:
             ev.detail_url = _procedure_detail_url(code)
         if doc_key and not ev.document_code:
             ev.document_code = doc_key
-        ev.latency_ms = int((time.perf_counter() - bat_dau) * 1000)
+        ev.latency_ms = int((time.perf_counter() - started_at) * 1000)
         return ev
 
     # ① mã thủ tục — dùng lại bộ định danh đã có (nhận cả mã thiếu dấu chấm)
@@ -2027,7 +2036,7 @@ async def _answer(
             lookup = await fact_lookup.resolve_codes(question)
             codes = list(lookup.matched)
             if lookup.not_found:
-                return xong(
+                return finish(
                     GraphEvidence(
                         intent="NONE",
                         title="Không tìm thấy thủ tục",
@@ -2038,14 +2047,14 @@ async def _answer(
             logger.warning("Định danh mã lỗi trong graph: %s", exc)
             codes = []
 
-    ma = codes[0] if codes else None
+    procedure_code = codes[0] if codes else None
 
     # ② văn bản pháp lý — khớp trong RAM
     try:
-        tu_dien = await vocabulary()
+        vocab = await vocabulary()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Không nạp được từ điển đồ thị: %s", exc)
-        return xong(
+        return finish(
             GraphEvidence(
                 intent="NONE",
                 title="Đồ thị không sẵn sàng",
@@ -2054,21 +2063,21 @@ async def _answer(
             )
         )
 
-    decision = _match_decisions(question, tu_dien)
+    decision = _match_decisions(question, vocab)
     if document_key and document_kind == "decision":
         decision = DocumentResolution(
             unique=DocumentMatch(document_key, document_key, "number", "decision")
         )
 
-    van_ban = DocumentResolution()
+    document_resolution = DocumentResolution()
     doc_kind = ""
     doc_key = document_key
     if decision.unique is not None:
         doc_key = decision.unique.key
         doc_kind = "decision"
     else:
-        van_ban = _match_documents(question, tu_dien)
-        doc_kind = "legal_document" if van_ban.unique else ""
+        document_resolution = _match_documents(question, vocab)
+        doc_kind = "legal_document" if document_resolution.unique else ""
 
     # ③ cấp hành chính người dùng nêu nhưng dữ liệu **không có** cấp đó.
     #
@@ -2076,15 +2085,15 @@ async def _answer(
     # Trước khi thêm chốt này, câu đó rơi xuống bộ định danh tên, gặp 4 thủ tục điểm sát nhau
     # (0,6075 → 0,6044) nên bị coi là "mơ hồ" và người dùng bị mời chọn 3 thủ tục đất đai —
     # hoàn toàn không liên quan tới "cấp huyện". Đúng phải là: "chưa ghi nhận cấp này".
-    cap_thieu = cap_chua_ghi_nhan(question, tu_dien)
-    if cap_thieu:
-        return xong(
+    missing_level = unknown_level(question, vocab)
+    if missing_level:
+        return finish(
             GraphEvidence(
                 intent="NOT_GRAPH",
                 title="Cấp hành chính chưa có dữ liệu",
                 note=(
-                    f"Dữ liệu chưa ghi nhận thủ tục nào ở **{cap_thieu}**. "
-                    f"Hiện chỉ có: {', '.join(tu_dien.cap)}."
+                    f"Dữ liệu chưa ghi nhận thủ tục nào ở **{missing_level}**. "
+                    f"Hiện chỉ có: {', '.join(vocab.cap)}."
                 ),
             )
         )
@@ -2092,94 +2101,98 @@ async def _answer(
     # Không tìm thấy quyết định chỉ khi caller đã xác định subject là quyết định.
     # Không được chặn câu hỏi về văn bản pháp lý cùng hình dạng số hiệu.
     if decision.missing and not decision.unique and document_kind == "decision":
-        return xong(
+        return finish(
             GraphEvidence(
                 intent="NONE",
                 title="Không tìm thấy quyết định",
                 note=(
                     "Không có quyết định nào khớp "
                     + ", ".join(repr(m) for m in decision.missing[:3])
-                    + f" trong {len(tu_dien.decisions)} quyết định của đồ thị."
+                    + f" trong {len(vocab.decisions)} quyết định của đồ thị."
                 ),
             )
         )
 
-    if van_ban.missing and not van_ban.unique and not van_ban.candidates:
-        return xong(
+    if (
+        document_resolution.missing
+        and not document_resolution.unique
+        and not document_resolution.candidates
+    ):
+        return finish(
             GraphEvidence(
                 intent="NONE",
                 title="Không tìm thấy văn bản pháp lý",
                 note=(
                     "Không có văn bản nào khớp "
-                    + ", ".join(repr(m) for m in van_ban.missing[:3])
-                    + f" trong {len(tu_dien.documents)} văn bản của đồ thị."
+                    + ", ".join(repr(m) for m in document_resolution.missing[:3])
+                    + f" trong {len(vocab.documents)} văn bản của đồ thị."
                 ),
             )
         )
 
     # Nhiều văn bản cùng khớp → HỎI LẠI để người dùng chọn, không đoán.
-    if van_ban.ambiguous:
-        return xong(
+    if document_resolution.ambiguous:
+        return finish(
             GraphEvidence(
                 intent="CLARIFY",
                 title="Có nhiều văn bản cùng khớp",
                 clarify=True,
                 clarify_question=(
-                    f"Tìm thấy {len(van_ban.candidates)} văn bản khớp với câu hỏi. "
+                    f"Tìm thấy {len(document_resolution.candidates)} văn bản khớp với câu hỏi. "
                     "Bạn muốn hỏi văn bản nào? (nêu số hiệu, ví dụ 102/2024/NĐ-CP, "
                     "để tra chính xác)"
                 ),
                 options=[
                     {
                         "value": m.key,
-                        "label": _rut_gon(m.name, 110),
+                        "label": _shorten(m.name, 110),
                         "hint": m.key,
                     }
-                    for m in van_ban.candidates
+                    for m in document_resolution.candidates
                 ],
-                total=len(van_ban.candidates),
+                total=len(document_resolution.candidates),
             )
         )
 
-    if not doc_key and van_ban.unique:
-        doc_key = van_ban.unique.key
+    if not doc_key and document_resolution.unique:
+        doc_key = document_resolution.unique.key
 
     # ③ KHỚP THỰC THỂ ĐÓNG trong RAM — 0 token, ~0,01 ms.
     # Đây là đường trả lời **không cần mã thủ tục**: lĩnh vực, cấp, nhóm, cơ quan đều
     # là từ điển đóng nằm sẵn trong bộ nhớ.
     if entity is not None:
         # Planner đã grounding constraint thành thực thể; dùng nó thay vì đoán lại từ câu chữ.
-        thuc_the, thuc_the_mo_ho = entity, []
+        matched_entity, ambiguous_entities = entity, []
     else:
-        thuc_the, thuc_the_mo_ho = _match_entities(question, tu_dien)
-    if thuc_the_mo_ho:
+        matched_entity, ambiguous_entities = _match_entities(question, vocab)
+    if ambiguous_entities:
         # Mơ hồ → HỎI LẠI, không đoán. Với Graph, đoán sai thủ tục/cơ quan sẽ trả về
         # một bộ quan hệ đầy đủ và trông rất chắc chắn — nguy hiểm hơn nhiều so với hỏi.
-        return xong(
+        return finish(
             GraphEvidence(
                 intent="CLARIFY",
                 title="Cần làm rõ đối tượng",
                 clarify=True,
                 clarify_question=(
-                    f"Có {len(thuc_the_mo_ho)} giá trị cùng khớp trong câu hỏi. "
+                    f"Có {len(ambiguous_entities)} giá trị cùng khớp trong câu hỏi. "
                     "Bạn muốn hỏi giá trị nào?"
                 ),
                 options=[
-                    {"value": m.value, "label": m.label, "hint": m.kind} for m in thuc_the_mo_ho
+                    {"value": m.value, "label": m.label, "hint": m.kind} for m in ambiguous_entities
                 ],
-                total=len(thuc_the_mo_ho),
+                total=len(ambiguous_entities),
             )
         )
 
     semantic_specs = _specs_for_facets(
-        requested_facets or [], code=ma, entity=thuc_the, document_kind=doc_kind
+        requested_facets or [], code=procedure_code, entity=matched_entity, document_kind=doc_kind
     )
 
     # ④ Ranh giới: câu hỏi NỘI DUNG thì nhánh này từ chối, **kể cả khi có mã thủ tục**.
     # Đồ thị chỉ có quan hệ (ai ban hành, căn cứ văn bản nào, cùng văn bản với ai) —
     # không có hồ sơ, trình tự, phí, thời hạn.
     if is_content_question(question) and not semantic_specs:
-        return xong(
+        return finish(
             GraphEvidence(
                 intent="NOT_GRAPH",
                 title="Câu hỏi về nội dung",
@@ -2201,7 +2214,7 @@ async def _answer(
             else next((item for item in INTENTS if item.intent == intent), None)
         )
         if spec is None:
-            return xong(
+            return finish(
                 GraphEvidence(
                     intent="UNSUPPORTED",
                     title="Intent không có trong allowlist",
@@ -2210,8 +2223,15 @@ async def _answer(
             )
         semantic_specs = [spec]
     else:
-        spec = semantic_specs[0] if semantic_specs else classify(
-            question, has_code=bool(ma), has_document=bool(doc_key), entity=thuc_the
+        spec = (
+            semantic_specs[0]
+            if semantic_specs
+            else classify(
+                question,
+                has_code=bool(procedure_code),
+                has_document=bool(doc_key),
+                entity=matched_entity,
+            )
         )
 
     # ⑤b định danh thủ tục theo **tên** khi cần.
@@ -2230,68 +2250,76 @@ async def _answer(
     # Dùng hàm nhận biết đại từ đã phân biệt ``do``/``đó``. Dùng trực tiếp
     # DEMONSTRATIVES ở đây từng làm câu "các thủ tục do Bộ ... ban hành" bị
     # hiểu là "thủ tục đó" và kéo sang nhánh định danh thủ tục.
-    tro_mot_thu_tuc = demonstrative_position(question) >= 0
-    if not ma and (spec is None or tro_mot_thu_tuc):
-        dinh_danh = await resolver.resolve_procedure(question, codes=None, get_vector=get_vector)
-        if dinh_danh.ambiguous and dinh_danh.alternatives:
-            return xong(
+    points_to_single_procedure = demonstrative_position(question) >= 0
+    if not procedure_code and (spec is None or points_to_single_procedure):
+        resolution = await resolver.resolve_procedure(question, codes=None, get_vector=get_vector)
+        if resolution.ambiguous and resolution.alternatives:
+            return finish(
                 GraphEvidence(
                     intent="CLARIFY",
                     title="Cần làm rõ thủ tục",
                     clarify=True,
                     clarify_question=(
                         f"Câu hỏi chưa xác định được **một** thủ tục duy nhất "
-                        f"({dinh_danh.note}). Bạn muốn hỏi thủ tục nào?"
+                        f"({resolution.note}). Bạn muốn hỏi thủ tục nào?"
                     ),
                     options=[
                         {
-                            "value": ma_goi_y,
-                            "label": ten_goi_y or ma_goi_y,
-                            "hint": f"mã {ma_goi_y}",
+                            "value": suggested_code,
+                            "label": suggested_name or suggested_code,
+                            "hint": f"mã {suggested_code}",
                         }
-                        for ma_goi_y, ten_goi_y, _diem in dinh_danh.alternatives
+                        for suggested_code, suggested_name, _score in resolution.alternatives
                     ],
-                    total=len(dinh_danh.alternatives),
+                    total=len(resolution.alternatives),
                     note="Nếu không có trong danh sách, hãy nêu thẳng mã thủ tục.",
                 )
             )
-        if dinh_danh.code:
-            ma = dinh_danh.code
+        if resolution.code:
+            procedure_code = resolution.code
             semantic_specs = _specs_for_facets(
                 requested_facets or [],
-                code=ma,
-                entity=thuc_the,
+                code=procedure_code,
+                entity=matched_entity,
                 document_kind=doc_kind,
             )
             spec = semantic_specs[0] if semantic_specs else classify(
-                question, has_code=True, has_document=bool(doc_key), entity=thuc_the
+                question, has_code=True, has_document=bool(doc_key), entity=matched_entity
             )
 
     if spec is None:
-        if not ma:
+        if not procedure_code:
             # Hai lý do **khác nhau** phải báo khác nhau:
             #  ① khớp loại câu hỏi quan hệ nhưng thiếu mã/số hiệu để bắt đầu duyệt;
             #  ② không khớp loại quan hệ nào.
             # Gộp làm một (như trước) khiến người dùng tưởng graph không hỗ trợ câu hỏi
             # về cơ quan, trong khi thực ra graph hỗ trợ tốt — chỉ thiếu định danh.
-            thieu = intent_thieu_dinh_danh(question, has_code=bool(ma), has_document=bool(doc_key))
-            if thieu is not None:
-                can_gi = "số hiệu văn bản pháp lý" if "document" in thieu.needs else "mã thủ tục"
-                return xong(
+            missing_spec = missing_identity_intent(
+                question,
+                has_code=bool(procedure_code),
+                has_document=bool(doc_key),
+            )
+            if missing_spec is not None:
+                required_identity = (
+                    "số hiệu văn bản pháp lý"
+                    if "document" in missing_spec.needs
+                    else "mã thủ tục"
+                )
+                return finish(
                     GraphEvidence(
                         intent="NEED_IDENTITY",
-                        title=f"Thiếu {can_gi} để tra quan hệ",
+                        title=f"Thiếu {required_identity} để tra quan hệ",
                         note=(
-                            f"Câu hỏi khớp loại quan hệ **{thieu.title}**, nhưng đồ thị "
-                            f"cần **{can_gi}** làm điểm xuất phát để duyệt cạnh — câu này "
-                            f"chưa nêu. Hãy nêu mã thủ tục (ví dụ 1.004873) hoặc số hiệu "
+                            f"Câu hỏi khớp loại quan hệ **{missing_spec.title}**, nhưng đồ thị "
+                            f"cần **{required_identity}** làm điểm xuất phát để duyệt cạnh — "
+                            "câu này chưa nêu. Hãy nêu mã thủ tục (ví dụ 1.004873) hoặc số hiệu "
                             "văn bản (ví dụ 102/2024/NĐ-CP). "
                             "Tra theo tên thủ tục sẽ làm ở Giai đoạn 13 (router), vì trên "
                             "bộ 1.909 thủ tục có nhiều tên rất gần nhau."
                         ),
                     )
                 )
-            return xong(
+            return finish(
                 GraphEvidence(
                     intent="NOT_GRAPH",
                     title="Không phải câu hỏi quan hệ",
@@ -2317,72 +2345,77 @@ async def _answer(
     # ``LEGAL_BASIS_OF_PROCEDURE``) thì vẫn phải trả **một** ý — nếu không, người dùng
     # nhận thêm một mục họ không hỏi.
     specs = semantic_specs or (
-        classify_all(question, has_code=bool(ma), has_document=bool(doc_key), entity=thuc_the)
+        classify_all(
+            question,
+            has_code=bool(procedure_code),
+            has_document=bool(doc_key),
+            entity=matched_entity,
+        )
         if count_asks(question) >= 2
         else []
     )
     if len(specs) > 1:
-        phan: list[GraphPart] = []
-        chu_the = ""
-        for mot_spec in specs:
-            mot_plan = build_plan(
-                mot_spec,
-                code=ma,
+        graph_parts: list[GraphPart] = []
+        subject = ""
+        for part_spec in specs:
+            part_plan = build_plan(
+                part_spec,
+                code=procedure_code,
                 doc_key=doc_key,
                 limit=limit,
-                entity=thuc_the,
+                entity=matched_entity,
                 component_code=component_code,
             )
-            if mot_plan is None:
+            if part_plan is None:
                 continue
             try:
-                raw_mot = await asyncio.to_thread(_run_cypher, mot_plan)
+                part_raw = await asyncio.to_thread(_run_cypher, part_plan)
             except Exception as exc:  # noqa: BLE001 — một ý hỏng không làm hỏng cả câu
-                logger.warning("Một phần truy vấn lỗi (%s): %s", mot_plan.intent, exc)
+                logger.warning("Một phần truy vấn lỗi (%s): %s", part_plan.intent, exc)
                 continue
-            tong_mot = 0
-            if mot_plan.count_cypher is not None:
+            part_total = 0
+            if part_plan.count_cypher is not None:
                 try:
-                    tong_mot = await asyncio.to_thread(_run_count, mot_plan)
+                    part_total = await asyncio.to_thread(_run_count, part_plan)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Đếm tổng một phần lỗi: %s", exc)
-            rows_mot, subject_mot = normalize_rows(mot_plan, raw_mot, tu_dien)
-            if not chu_the and subject_mot:
-                chu_the = subject_mot
-            phan.append(
+            part_rows, part_subject = normalize_rows(part_plan, part_raw, vocab)
+            if not subject and part_subject:
+                subject = part_subject
+            graph_parts.append(
                 GraphPart(
-                    intent=mot_plan.intent,
-                    title=mot_plan.title,
-                    rows=rows_mot,
-                    columns=mot_plan.columns,
-                    total=tong_mot or len(rows_mot),
-                    truncated=bool(tong_mot and tong_mot > len(rows_mot))
-                    or (not tong_mot and len(raw_mot) >= mot_plan.limit),
-                    empty=mot_plan.empty,
+                    intent=part_plan.intent,
+                    title=part_plan.title,
+                    rows=part_rows,
+                    columns=part_plan.columns,
+                    total=part_total or len(part_rows),
+                    truncated=bool(part_total and part_total > len(part_rows))
+                    or (not part_total and len(part_raw) >= part_plan.limit),
+                    empty=part_plan.empty,
                 )
             )
-        if len(phan) > 1:
-            if chu_the and ma and ma not in chu_the:
-                chu_the = f"{chu_the} (mã {ma})"
-            return xong(
+        if len(graph_parts) > 1:
+            if subject and procedure_code and procedure_code not in subject:
+                subject = f"{subject} (mã {procedure_code})"
+            return finish(
                 GraphEvidence(
                     intent="MULTI",
                     title="Nhiều thông tin cho cùng một thủ tục",
-                    subject=_rut_gon(chu_the, 200),
-                    parts=phan,
+                    subject=_shorten(subject, 200),
+                    parts=graph_parts,
                 )
             )
 
     plan = build_plan(
         spec,
-        code=ma,
+        code=procedure_code,
         doc_key=doc_key,
         limit=limit,
-        entity=thuc_the,
+        entity=matched_entity,
         component_code=component_code,
     )
     if plan is None:
-        return xong(
+        return finish(
             GraphEvidence(
                 intent=spec.intent,
                 title=spec.title,
@@ -2395,7 +2428,7 @@ async def _answer(
         raw = await asyncio.to_thread(_run_cypher, plan)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Truy vấn đồ thị lỗi (%s): %s", plan.intent, exc)
-        return xong(
+        return finish(
             GraphEvidence(
                 intent=plan.intent,
                 title=plan.title,
@@ -2407,55 +2440,55 @@ async def _answer(
 
     # Lọc rỗng → chạy bản **không lọc** (khai báo ở ``Shape.fallback``) kèm ghi chú.
     # Trả rỗng là đúng nhưng vô ích: người dùng cần thấy toàn bộ để tự kết luận.
-    ghi_chu_loc = ""
-    du_phong = graph_shapes.SHAPES[plan.template].fallback
-    if not raw and du_phong:
-        spec_du_phong = next((s for s in INTENTS if s.template == du_phong), None)
-        if spec_du_phong is not None:
-            plan_du_phong = build_plan(
-                spec_du_phong,
-                code=ma,
+    filter_note = ""
+    fallback_template = graph_shapes.SHAPES[plan.template].fallback
+    if not raw and fallback_template:
+        fallback_spec = next((s for s in INTENTS if s.template == fallback_template), None)
+        if fallback_spec is not None:
+            fallback_plan = build_plan(
+                fallback_spec,
+                code=procedure_code,
                 doc_key=doc_key,
                 limit=limit,
-                entity=thuc_the,
+                entity=matched_entity,
                 component_code=component_code,
             )
-            if plan_du_phong is not None:
+            if fallback_plan is not None:
                 try:
-                    raw = await asyncio.to_thread(_run_cypher, plan_du_phong)
+                    raw = await asyncio.to_thread(_run_cypher, fallback_plan)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Truy vấn dự phòng lỗi: %s", exc)
                 else:
-                    if thuc_the is not None:
-                        ghi_chu_loc = (
-                            f"Không có mục nào khớp **{thuc_the.label}**. "
+                    if matched_entity is not None:
+                        filter_note = (
+                            f"Không có mục nào khớp **{matched_entity.label}**. "
                             "Dưới đây là toàn bộ kết quả của thủ tục này:"
                         )
-                    plan = plan_du_phong
+                    plan = fallback_plan
 
-    tong = 0
+    total_count = 0
     if plan.count_cypher is not None:
         try:
-            tong = await asyncio.to_thread(_run_count, plan)
+            total_count = await asyncio.to_thread(_run_count, plan)
         except Exception as exc:  # noqa: BLE001 — đếm hỏng không được làm hỏng kết quả
             logger.warning("Đếm tổng lỗi (%s): %s", plan.intent, exc)
 
-    rows, subject = normalize_rows(plan, raw, tu_dien)
+    rows, subject = normalize_rows(plan, raw, vocab)
 
     # ⑤ chủ thể hiển thị: tên thủ tục nếu có, không thì số hiệu văn bản
     if not subject and doc_key:
-        subject = van_ban.unique.name if van_ban.unique else doc_key
-    if not subject and ma:
+        subject = document_resolution.unique.name if document_resolution.unique else doc_key
+    if not subject and procedure_code:
         # Template quan hệ chỉ trả các thủ tục liên quan; neo cần tên của
         # thủ tục gốc để câu trả lời không nhầm mã gốc là "không có dữ liệu".
         try:
-            subject = (await resolver.procedure_names()).get(ma, "")
+            subject = (await resolver.procedure_names()).get(procedure_code, "")
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Không lấy được tên thủ tục %s: %s", ma, exc)
+            logger.debug("Không lấy được tên thủ tục %s: %s", procedure_code, exc)
     if (
         subject
-        and ma
-        and ma not in subject
+        and procedure_code
+        and procedure_code not in subject
         and plan.template
         in {
             "AGENCY",
@@ -2465,24 +2498,26 @@ async def _answer(
             "SUBGRAPH",
         }
     ):
-        subject = f"{subject} (mã {ma})"
+        subject = f"{subject} (mã {procedure_code})"
 
-    cat_cut = bool(tong and tong > len(rows)) or (not tong and len(raw) >= plan.limit)
-    return xong(
+    truncated = bool(total_count and total_count > len(rows)) or (
+        not total_count and len(raw) >= plan.limit
+    )
+    return finish(
         GraphEvidence(
             intent=plan.intent,
             title=plan.title,
-            subject=_rut_gon(subject, 200),
+            subject=_shorten(subject, 200),
             rows=rows,
-            # ``tong`` là **số kết quả thật** (từ câu đếm); nếu template không có câu
+            # ``total_count`` là **số kết quả thật** (từ câu đếm); nếu template không có câu
             # đếm thì lấy số dòng hiện có.
-            total=tong or len(rows),
-            truncated=cat_cut,
+            total=total_count or len(rows),
+            truncated=truncated,
             template=plan.template,
             columns=plan.columns,
             empty=plan.empty,
             # Ghi chú khi đã lọc rỗng và phải hiện bản không lọc.
-            note=ghi_chu_loc,
+            note=filter_note,
         )
     )
 
@@ -2491,7 +2526,7 @@ async def _answer(
 TYPE_COLUMNS = ("vai_tro", "loai", "quan_he")
 
 
-def _loc_rows(rows: list[dict[str, str]], wanted: set[str]) -> list[dict[str, str]]:
+def _filter_rows(rows: list[dict[str, str]], wanted: set[str]) -> list[dict[str, str]]:
     if not rows:
         return rows
     if not any(set(row) & set(TYPE_COLUMNS) for row in rows):
@@ -2504,7 +2539,7 @@ def _loc_rows(rows: list[dict[str, str]], wanted: set[str]) -> list[dict[str, st
     ]
 
 
-def loc_theo_loai(
+def filter_by_type(
     evidence: GraphEvidence, expected_types: tuple[str, ...] | list[str] | None
 ) -> GraphEvidence:
     """Chỉ giữ dòng evidence đúng loại mà planner yêu cầu.
@@ -2526,7 +2561,7 @@ def loc_theo_loai(
     if evidence.parts:
         parts = []
         for part in evidence.parts:
-            rows = _loc_rows(part.rows, wanted)
+            rows = _filter_rows(part.rows, wanted)
             if rows:
                 parts.append(replace(part, rows=rows))
         if parts:
@@ -2537,7 +2572,7 @@ def loc_theo_loai(
             rows=[],
             note=(evidence.note or "Không có dòng nào đúng loại thông tin đã hỏi."),
         )
-    return replace(evidence, rows=_loc_rows(evidence.rows, wanted))
+    return replace(evidence, rows=_filter_rows(evidence.rows, wanted))
 
 
 async def answer(
@@ -2567,7 +2602,7 @@ async def answer(
         intent=intent,
         component_code=component_code,
     )
-    return loc_theo_loai(evidence, expected_types)
+    return filter_by_type(evidence, expected_types)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -2575,7 +2610,7 @@ async def answer(
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def render(evidence: GraphEvidence, *, toi_da: int = 100_000) -> str:
+def render(evidence: GraphEvidence, *, max_rows: int = 100_000) -> str:
     """Ghép câu trả lời từ evidence. Dùng chung cho **mọi** template.
 
     Không có nhánh riêng cho từng intent — chỉ đọc ``title``/``subject``/``rows`` và
@@ -2585,49 +2620,49 @@ def render(evidence: GraphEvidence, *, toi_da: int = 100_000) -> str:
     Nhãn cột lấy từ ``evidence.columns`` (``Vai trò``, ``Cơ quan``…) để không bao giờ
     lộ tên khoá kỹ thuật ra câu trả lời.
     """
-    dong: list[str] = [f"**{evidence.title}**"]
+    lines: list[str] = [f"**{evidence.title}**"]
     if evidence.subject:
-        dong.append(f"Đối tượng: **{evidence.subject}**")
-    dong.append("")
+        lines.append(f"Đối tượng: **{evidence.subject}**")
+    lines.append("")
 
     # ── Hỏi lại: chưa trả lời, mời người dùng chọn ─────────────────────────
     if evidence.clarify:
         if evidence.clarify_question:
-            dong.append(evidence.clarify_question)
-            dong.append("")
-        for i, lua_chon in enumerate(evidence.options, start=1):
-            nhan = lua_chon.get("label") or lua_chon.get("value", "")
-            goi_y = lua_chon.get("hint", "")
-            dong.append(f"{i}. {nhan}" + (f"  ({goi_y})" if goi_y else ""))
-        return "\n".join(dong).rstrip()
+            lines.append(evidence.clarify_question)
+            lines.append("")
+        for i, option in enumerate(evidence.options, start=1):
+            label = option.get("label") or option.get("value", "")
+            hint = option.get("hint", "")
+            lines.append(f"{i}. {label}" + (f"  ({hint})" if hint else ""))
+        return "\n".join(lines).rstrip()
 
     if evidence.note:
-        dong.append(evidence.note)
-        dong.append("")
+        lines.append(evidence.note)
+        lines.append("")
 
     # ── Nhiều ý: mỗi phần một mục, có tiêu đề riêng ───────────────────────
     if evidence.parts:
         for i, part in enumerate(evidence.parts, start=1):
-            dong.append(f"**{i}. {part.title}**")
+            lines.append(f"**{i}. {part.title}**")
             if part.rows:
-                dong.extend(
-                    _render_rows(part.rows, part.columns, part.total, part.truncated, toi_da)
+                lines.extend(
+                    _render_rows(part.rows, part.columns, part.total, part.truncated, max_rows)
                 )
             else:
-                dong.append(part.empty or "Chưa ghi nhận thông tin này.")
-            dong.append("")
-        return "\n".join(dong).rstrip()
+                lines.append(part.empty or "Chưa ghi nhận thông tin này.")
+            lines.append("")
+        return "\n".join(lines).rstrip()
 
     if not evidence.rows:
         # Có ``note`` thì note đã giải thích lý do; thêm câu "chưa ghi nhận" nữa là lặp.
         if not evidence.note:
-            dong.append(evidence.empty or "Chưa ghi nhận thông tin này.")
-        return "\n".join(dong).rstrip()
+            lines.append(evidence.empty or "Chưa ghi nhận thông tin này.")
+        return "\n".join(lines).rstrip()
 
-    dong.extend(
-        _render_rows(evidence.rows, evidence.columns, evidence.total, evidence.truncated, toi_da)
+    lines.extend(
+        _render_rows(evidence.rows, evidence.columns, evidence.total, evidence.truncated, max_rows)
     )
-    return "\n".join(dong).rstrip()
+    return "\n".join(lines).rstrip()
 
 
 def _render_rows(
@@ -2635,23 +2670,23 @@ def _render_rows(
     columns: tuple[tuple[str, str, bool], ...],
     total: int,
     truncated: bool,
-    toi_da: int,
+    max_rows: int,
 ) -> list[str]:
     """In danh sách dòng theo bảng cột. Dùng cho cả câu một ý và từng phần."""
-    nhan = {khoa: nhan_cot for khoa, nhan_cot, _tach in columns}
-    hien = rows[:toi_da]
-    dong: list[str] = []
-    nhieu_cot = len(hien[0]) > 1
-    for i, row in enumerate(hien, start=1):
-        if nhieu_cot:
-            phan = " · ".join(f"{nhan.get(k, k)}: {v}" for k, v in row.items() if v)
-            dong.append(f"{i}. {phan}")
+    labels = {key: column_label for key, column_label, _split in columns}
+    visible_rows = rows[:max_rows]
+    lines: list[str] = []
+    has_multiple_columns = len(visible_rows[0]) > 1
+    for i, row in enumerate(visible_rows, start=1):
+        if has_multiple_columns:
+            parts = " · ".join(f"{labels.get(k, k)}: {v}" for k, v in row.items() if v)
+            lines.append(f"{i}. {parts}")
         else:
-            dong.append(f"- {next(iter(row.values()))}")
+            lines.append(f"- {next(iter(row.values()))}")
 
-    con_lai = max(total - len(hien), len(rows) - len(hien))
-    if con_lai > 0:
-        dong.append(f"… và {con_lai} mục nữa (tổng {total}) — tăng Top K để xem thêm.")
+    remaining = max(total - len(visible_rows), len(rows) - len(visible_rows))
+    if remaining > 0:
+        lines.append(f"… và {remaining} mục nữa (tổng {total}) — tăng Top K để xem thêm.")
     elif truncated:
-        dong.append(f"… (còn nữa — tổng {total}, tăng Top K để xem thêm)")
-    return dong
+        lines.append(f"… (còn nữa — tổng {total}, tăng Top K để xem thêm)")
+    return lines

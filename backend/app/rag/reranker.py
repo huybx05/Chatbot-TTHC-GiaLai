@@ -205,16 +205,16 @@ async def rerank(
     if not candidates or not enabled():
         return RetrievalOutcome(candidates=candidates[:limit], rerank_used=False)
 
-    gui_di = candidates[:limit]
+    payload = candidates[:limit]
 
     body = {
         "model": settings.reranker_model_name,
         "input": {
             "query": question,
             # Bỏ header của chunk trước khi gửi — xem ``_rerank_text()``.
-            "documents": [_rerank_text(c) for c in gui_di],
+            "documents": [_rerank_text(c) for c in payload],
         },
-        "parameters": {"return_documents": False, "top_n": len(gui_di)},
+        "parameters": {"return_documents": False, "top_n": len(payload)},
     }
 
     try:
@@ -238,50 +238,50 @@ async def rerank(
     except Exception as exc:  # noqa: BLE001 — rerank hỏng không được chặn truy xuất
         logger.warning("Rerank lỗi, giữ nguyên thứ tự trước đó: %s", exc)
         return RetrievalOutcome(
-            candidates=gui_di,
+            candidates=payload,
             rerank_used=False,
             rerank_error=str(exc)[:300],
         )
 
-    ket_qua: list[Candidate] = []
+    result: list[Candidate] = []
     for item in sorted(results, key=lambda r: r["relevance_score"], reverse=True):
-        chi_so = int(item["index"])
-        if not 0 <= chi_so < len(gui_di):  # pragma: no cover - phòng thủ
+        index = int(item["index"])
+        if not 0 <= index < len(payload):  # pragma: no cover - phòng thủ
             continue
-        diem = float(item["relevance_score"])
-        if diem < chunk_filter_min_score:
+        score = float(item["relevance_score"])
+        if score < chunk_filter_min_score:
             continue
-        goc = gui_di[chi_so]
-        ket_qua.append(
+        original = payload[index]
+        result.append(
             Candidate(
-                chunk_id=goc.chunk_id,
-                procedure_code=goc.procedure_code,
-                procedure_name=goc.procedure_name,
-                section_type=goc.section_type,
-                title=goc.title,
-                content=goc.content,
-                detail_url=goc.detail_url,
-                score=diem,
+                chunk_id=original.chunk_id,
+                procedure_code=original.procedure_code,
+                procedure_name=original.procedure_name,
+                section_type=original.section_type,
+                title=original.title,
+                content=original.content,
+                detail_url=original.detail_url,
+                score=score,
                 source="rerank",
                 # Giữ nguyên nguồn gốc: reranker **chấm lại** chunk chứ không tạo chunk
                 # mới, nên thông tin "do BM25 hay vector tìm ra" vẫn đúng.
-                by_keyword=goc.by_keyword,
-                by_vector=goc.by_vector,
-                keyword_rank=goc.keyword_rank,
-                vector_rank=goc.vector_rank,
+                by_keyword=original.by_keyword,
+                by_vector=original.by_vector,
+                keyword_rank=original.keyword_rank,
+                vector_rank=original.vector_rank,
             )
         )
 
-    if not ket_qua:
+    if not result:
         logger.warning(
             "Rerank không trả candidate nào vượt chunk_filter_min_score=%.2f, giữ nguyên thứ tự",
             chunk_filter_min_score,
         )
         return RetrievalOutcome(
-            candidates=gui_di,
+            candidates=payload,
             rerank_used=True,
             rerank_error=(
                 f"chunk_filter_min_score={chunk_filter_min_score:.2f} loại hết candidate"
             ),
         )
-    return RetrievalOutcome(candidates=ket_qua, rerank_used=True)
+    return RetrievalOutcome(candidates=result, rerank_used=True)

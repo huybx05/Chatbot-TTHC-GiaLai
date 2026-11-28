@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from backend.app.rag.resolve import Resolution
-from backend.app.workflow.graph import _thieu_tien_ngu
+from backend.app.workflow.graph import _missing_antecedent
 
 
 def test_dai_tu_sau_khi_da_dinh_danh_khong_bo_thanh_clarify() -> None:
@@ -13,7 +13,7 @@ def test_dai_tu_sau_khi_da_dinh_danh_khong_bo_thanh_clarify() -> None:
         ten="Thủ tục đăng ký khai sinh",
     )
 
-    assert not _thieu_tien_ngu(
+    assert not _missing_antecedent(
         resolution.question,
         resolution,
         co_active=False,
@@ -24,7 +24,7 @@ def test_dai_tu_sau_khi_da_dinh_danh_khong_bo_thanh_clarify() -> None:
 def test_dai_tu_khong_co_tien_ngu_van_hoi_lai() -> None:
     resolution = Resolution(question="Thủ tục này liên quan gì?")
 
-    assert _thieu_tien_ngu(
+    assert _missing_antecedent(
         resolution.question,
         resolution,
         co_active=False,

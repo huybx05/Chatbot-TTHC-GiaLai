@@ -57,7 +57,7 @@ def test_cau_mot_y_van_doi_bu_khi_thieu_muc() -> None:
         parts=[{"text": "trình tự thực hiện", "need": ("steps",)}],
         evidence=[_muc("REQUIRED_DOCUMENTS")],
     )
-    assert nodes.khia_canh_con_thieu(state) == ["steps"]
+    assert nodes.missing_facets(state) == ["steps"]
 
 
 def test_cau_mot_y_da_co_muc_thi_khong_doi_bu() -> None:
@@ -66,7 +66,7 @@ def test_cau_mot_y_da_co_muc_thi_khong_doi_bu() -> None:
         parts=[{"text": "nộp ở đâu", "need": ("submission_method",)}],
         evidence=[_muc("SUBMISSION_METHOD")],
     )
-    assert nodes.khia_canh_con_thieu(state) == []
+    assert nodes.missing_facets(state) == []
 
 
 def test_cau_nhieu_y_thieu_muc_thi_bao_thieu() -> None:
@@ -78,7 +78,7 @@ def test_cau_nhieu_y_thieu_muc_thi_bao_thieu() -> None:
         ],
         evidence=[_muc("FEE")],
     )
-    assert nodes.khia_canh_con_thieu(state) == ["submission_method", "processing_time"]
+    assert nodes.missing_facets(state) == ["submission_method", "processing_time"]
 
 
 def test_da_du_thi_khong_bao_thieu() -> None:
@@ -89,21 +89,21 @@ def test_da_du_thi_khong_bao_thieu() -> None:
         ],
         evidence=[_muc("FEE"), _muc("SUBMISSION_METHOD")],
     )
-    assert nodes.khia_canh_con_thieu(state) == []
+    assert nodes.missing_facets(state) == []
 
 
 def test_khia_canh_doc_duoc_ca_hai_cach_viet() -> None:
     """Dữ liệu cũ dùng ``phi``, dữ liệu mới dùng ``FEE`` — cả hai phải nhận ra."""
-    assert sections.khia_canh_cua("FEE") == "fee"
-    assert sections.khia_canh_cua("phi") == "fee"
-    assert sections.khia_canh_cua("PROCESSING_TIME") == "processing_time"
-    assert sections.khia_canh_cua("khong_biet") is None
+    assert sections.facet_of("FEE") == "fee"
+    assert sections.facet_of("phi") == "fee"
+    assert sections.facet_of("PROCESSING_TIME") == "processing_time"
+    assert sections.facet_of("khong_biet") is None
 
 
 # ── Bước bù ─────────────────────────────────────────────────────────────
 
 
-def test_bu_muc_them_dung_khia_canh_con_thieu(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bu_muc_them_dung_missing_facets(monkeypatch: pytest.MonkeyPatch) -> None:
     goi: list[tuple[list[str], list[str]]] = []
 
     async def fake(codes, needs):
@@ -119,7 +119,7 @@ def test_bu_muc_them_dung_khia_canh_con_thieu(monkeypatch: pytest.MonkeyPatch) -
             }
         ]
 
-    monkeypatch.setattr(sections, "theo_khia_canh", fake)
+    monkeypatch.setattr(sections, "by_facet", fake)
 
     state = _state(
         codes=["1.001699"],
@@ -130,7 +130,7 @@ def test_bu_muc_them_dung_khia_canh_con_thieu(monkeypatch: pytest.MonkeyPatch) -
         ],
         evidence=[_muc("FEE")],
     )
-    ra = asyncio.run(nodes.node_bo_sung_muc(state))
+    ra = asyncio.run(nodes.node_enrich_evidence(state))
 
     assert goi == [(["1.001699"], ["submission_method", "processing_time"])]
     assert len(ra["evidence"]) == 2
@@ -152,7 +152,7 @@ def test_bu_muc_khong_co_ma_thi_ghi_thieu(monkeypatch: pytest.MonkeyPatch) -> No
         ],
         evidence=[],
     )
-    ra = asyncio.run(nodes.node_bo_sung_muc(state))
+    ra = asyncio.run(nodes.node_enrich_evidence(state))
     assert ra["thieu"] == ["fee", "processing_time"]
     assert "evidence" not in ra
 
@@ -161,7 +161,7 @@ def test_bu_muc_db_loi_thi_khong_hong_luot(monkeypatch: pytest.MonkeyPatch) -> N
     async def hong(codes, needs):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(sections, "theo_khia_canh", hong)
+    monkeypatch.setattr(sections, "by_facet", hong)
     state = _state(
         codes=["1.001699"],
         parts=[
@@ -171,17 +171,17 @@ def test_bu_muc_db_loi_thi_khong_hong_luot(monkeypatch: pytest.MonkeyPatch) -> N
         evidence=[],
     )
     with pytest.raises(RuntimeError):
-        asyncio.run(nodes.node_bo_sung_muc(state))
+        asyncio.run(nodes.node_enrich_evidence(state))
 
 
-def test_theo_khia_canh_khong_bao_gio_nem(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_by_facet_khong_bao_gio_nem(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hàm đọc DB tự nuốt lỗi: bước bổ sung không được làm hỏng lượt."""
 
     def hong(codes, sections_):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(sections, "_doc", hong)
-    assert asyncio.run(sections.theo_khia_canh(["1.001699"], ["fee"])) == []
+    monkeypatch.setattr(sections, "_read", hong)
+    assert asyncio.run(sections.by_facet(["1.001699"], ["fee"])) == []
 
 
 # ── ③ Lời dẫn: danh sách thiếu ──────────────────────────────────────────
@@ -218,7 +218,7 @@ def test_ket_thuc_roi_vao_bu_khi_con_thieu() -> None:
         ],
         evidence=[_muc("FEE")],
     )
-    assert graph.sau_khi_ket_thuc(state) == graph.BO_SUNG_MUC
+    assert graph.after_finish(state) == graph.ENRICH_NODE
 
 
 def test_ket_thuc_di_sinh_khi_du() -> None:
@@ -230,7 +230,7 @@ def test_ket_thuc_di_sinh_khi_du() -> None:
         ],
         evidence=[_muc("FEE"), _muc("SUBMISSION_METHOD")],
     )
-    assert graph.sau_khi_ket_thuc(state) == graph.SINH
+    assert graph.after_finish(state) == graph.GENERATE_NODE
 
 
 @pytest.mark.parametrize("ket_cuc", ["clarify", "abstained", "need_identity", "error"])
@@ -243,7 +243,7 @@ def test_khong_tra_loi_duoc_thi_khong_bu(ket_cuc: str) -> None:
         ],
         evidence=[],
     )
-    assert graph.sau_khi_ket_thuc(state) == graph.SINH
+    assert graph.after_finish(state) == graph.GENERATE_NODE
 
 
 def test_do_thi_co_buoc_bu_va_van_toi_duoc_ket_thuc() -> None:

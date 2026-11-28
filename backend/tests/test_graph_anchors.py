@@ -11,14 +11,14 @@ from backend.app.rag.graph_query import (
     INTENTS,
     EntityMatch,
     Vocabulary,
-    _co_khop_tu_khoa,
-    _khop_cum,
-    _khop_tu_khoa,
+    _has_keyword_match,
     _match_entities,
-    _nhan_gia_tri,
+    _match_keywords,
+    _match_phrase,
     _tokens,
+    _value_label,
     classify,
-    intent_thieu_dinh_danh,
+    missing_identity_intent,
 )
 
 
@@ -47,17 +47,17 @@ TU_DIEN = Vocabulary(
 def test_khop_cum_doi_lien_nhau() -> None:
     """Ba từ ở ba chỗ khác nhau không được coi là cụm "thủ tục nào"."""
     cau = _tokens("để làm thủ tục mua nhà, cơ quan nào có thẩm quyền")
-    assert not _khop_cum(cau, "thu tuc nao")
-    assert _khop_cum(cau, "co quan nao")
+    assert not _match_phrase(cau, "thu tuc nao")
+    assert _match_phrase(cau, "co quan nao")
 
 
 def test_each_of_nhan_ca_hai_cach_noi_nhieu_nhat() -> None:
     """``"nhiều thủ tục nhất"`` và ``"nhiều nhất"`` đều phải khớp STATS."""
     spec = _spec("STATS_BY_FIELD")
-    assert _khop_tu_khoa(spec, _tokens("Lĩnh vực nào nhiều thủ tục nhất?"))
-    assert _khop_tu_khoa(spec, _tokens("Lĩnh vực nào nhiều nhất?"))
+    assert _match_keywords(spec, _tokens("Lĩnh vực nào nhiều thủ tục nhất?"))
+    assert _match_keywords(spec, _tokens("Lĩnh vực nào nhiều nhất?"))
     # Không nhắc lĩnh vực thì không khớp.
-    assert not _khop_tu_khoa(spec, _tokens("Cơ quan nào nhiều nhất?"))
+    assert not _match_keywords(spec, _tokens("Cơ quan nào nhiều nhất?"))
 
 
 # ── Khớp thực thể đóng: 0 token ──────────────────────────────────────────
@@ -152,7 +152,7 @@ def test_thong_ke_khong_can_tham_so_nao() -> None:
 
 def test_thieu_dinh_danh_bao_dung_loai() -> None:
     """Câu hỏi cơ quan thiếu mã → phải báo AGENCY, không phải "không khớp loại nào"."""
-    spec = intent_thieu_dinh_danh(
+    spec = missing_identity_intent(
         "Cơ quan nào có thẩm quyền giải quyết thủ tục này?",
         has_code=False,
         has_document=False,
@@ -168,9 +168,9 @@ def test_subgraph_phai_co_tu_khoa() -> None:
     thông tin định danh) bị nhận thành "hỏi toàn cảnh quan hệ" và đi nhầm nhánh — 4/32 câu
     định tuyến sai vì đúng lý do này.
     """
-    assert _co_khop_tu_khoa(_spec("SUBGRAPH"))
-    assert _khop_tu_khoa(_spec("SUBGRAPH"), _tokens("cho tôi mọi quan hệ của thủ tục này"))
-    assert not _khop_tu_khoa(_spec("SUBGRAPH"), _tokens("thủ tục 1.115374 là gì"))
+    assert _has_keyword_match(_spec("SUBGRAPH"))
+    assert _match_keywords(_spec("SUBGRAPH"), _tokens("cho tôi mọi quan hệ của thủ tục này"))
+    assert not _match_keywords(_spec("SUBGRAPH"), _tokens("thủ tục 1.115374 là gì"))
 
 
 # ── Chuẩn hoá nhãn hiển thị ─────────────────────────────────────────────
@@ -178,7 +178,7 @@ def test_subgraph_phai_co_tu_khoa() -> None:
 
 def test_gia_tri_dang_list_duoc_doi_thanh_nhan() -> None:
     """``collect(DISTINCT type(e))`` trả list — phải ra "Cơ quan ban hành", không ra repr."""
-    ket_qua = _nhan_gia_tri(
+    ket_qua = _value_label(
         "PROCEDURES_BY_AGENCY", "vai_tro", ["BAN_HANH_BOI", "PHOI_HOP"], TU_DIEN
     )
     assert ket_qua == "Cơ quan ban hành, Cơ quan phối hợp"
@@ -186,13 +186,13 @@ def test_gia_tri_dang_list_duoc_doi_thanh_nhan() -> None:
 
 def test_slug_domain_group_doi_thanh_nhan() -> None:
     """Slug ``'11. TU_PHAP_BO_TRO'`` không được lộ ra câu trả lời."""
-    ket_qua = _nhan_gia_tri("PROCEDURES_BY_GROUP", "nhom", "11. TU_PHAP_BO_TRO", TU_DIEN)
+    ket_qua = _value_label("PROCEDURES_BY_GROUP", "nhom", "11. TU_PHAP_BO_TRO", TU_DIEN)
     assert ket_qua == "Tư pháp và Bổ trợ tư pháp"
 
 
 def test_slug_la_thi_lam_sach_tai_cho() -> None:
     """Slug không có trong từ điển vẫn phải đọc được, không lộ nguyên dạng."""
-    ket_qua = _nhan_gia_tri("PROCEDURES_BY_GROUP", "nhom", "99. NONG_NGHIEP", TU_DIEN)
+    ket_qua = _value_label("PROCEDURES_BY_GROUP", "nhom", "99. NONG_NGHIEP", TU_DIEN)
     assert ket_qua == "Nong nghiep" or "Nong nghiep" in ket_qua
 
 

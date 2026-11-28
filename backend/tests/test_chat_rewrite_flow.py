@@ -11,12 +11,12 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client() -> TestClient:
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
     with TestClient(app) as test_client:
         yield test_client
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
 
 
 def test_chat_dung_rewritten_cho_retrieval_va_giu_original(

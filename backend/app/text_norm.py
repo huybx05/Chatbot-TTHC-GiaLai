@@ -90,12 +90,12 @@ def strip_accents(value: str) -> str:
 
 def document_numbers(text: str) -> list[str]:
     """Trích các số hiệu văn bản trong câu, **đã chuẩn hoá**, giữ thứ tự, bỏ trùng."""
-    ket_qua: list[str] = []
-    for khop in DOCUMENT_CODE_PATTERN.findall(text):
-        khoa = normalize_key(khop)
-        if khoa and khoa not in ket_qua:
-            ket_qua.append(khoa)
-    return ket_qua
+    result: list[str] = []
+    for match in DOCUMENT_CODE_PATTERN.findall(text):
+        key = normalize_key(match)
+        if key and key not in result:
+            result.append(key)
+    return result
 
 
 def document_name_phrases(text: str) -> list[str]:
@@ -113,21 +113,21 @@ def document_name_phrases(text: str) -> list[str]:
     if document_numbers(text):
         return []
 
-    mau = re.compile(
+    pattern = re.compile(
         r"\b(" + "|".join(re.escape(w) for w in DOCUMENT_TYPE_WORDS) + r")\b\s+(.{2,80})",
         re.IGNORECASE,
     )
-    ket_qua: list[str] = []
-    for khop in mau.finditer(text):
-        duoi = khop.group(2)
+    result: list[str] = []
+    for match in pattern.finditer(text):
+        tail = match.group(2)
         # Cắt tại từ bắt đầu mệnh đề sau.
-        for dung in _NAME_STOP_WORDS:
-            vi_tri = duoi.lower().find(dung)
-            if vi_tri > 0:
-                duoi = duoi[:vi_tri]
-        duoi = duoi.strip(" ,.;:?!\"'")
+        for stop_word in _NAME_STOP_WORDS:
+            position = tail.lower().find(stop_word)
+            if position > 0:
+                tail = tail[:position]
+        tail = tail.strip(" ,.;:?!\"'")
         # Bỏ phần còn lại nếu là chữ số (trường hợp số hiệu viết tách).
-        if duoi and not re.fullmatch(r"[\d/\s.-]+", duoi):
-            if duoi not in ket_qua:
-                ket_qua.append(duoi)
-    return ket_qua
+        if tail and not re.fullmatch(r"[\d/\s.-]+", tail):
+            if tail not in result:
+                result.append(tail)
+    return result

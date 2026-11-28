@@ -16,13 +16,13 @@ import { Badge, Icon, type BadgeTone } from "./shared.tsx";
  */
 
 /** Một nguồn dưới câu trả lời — kèm đường dẫn để người đọc đối chiếu. */
-export interface NguonTraLoi {
+export interface AnswerSource {
   nhan: string;
   url?: string;
 }
 
 /** Một dòng trong bảng ngữ cảnh bên phải. */
-export interface DongNguCanh {
+export interface ContextRow {
   label: string;
   value: string;
   tone?: BadgeTone;
@@ -34,7 +34,7 @@ export interface DongNguCanh {
  * Đây không phải dòng vết: không có nhánh, không có token, không có thời gian. Chỉ có nội
  * dung và nguồn của nó, vì đó là thứ quyết định câu trả lời đúng hay sai.
  */
-export interface MucNguCanh {
+export interface ContextItem {
   /** ``fact`` | ``graph`` | ``chunk`` | ``faq``. */
   kind: string;
   title: string;
@@ -55,7 +55,7 @@ export interface MucNguCanh {
 }
 
 /** Nhãn loại ngữ cảnh — dùng **tên nguồn dữ liệu** để đồng nhất với nhãn nhánh. */
-const NHAN_LOAI: Record<string, string> = {
+const KIND_LABELS: Record<string, string> = {
   fact: "PostgreSQL",
   graph: "Neo4j",
   chunk: "Hybrid",
@@ -64,7 +64,7 @@ const NHAN_LOAI: Record<string, string> = {
 };
 
 /** Nguồn dữ liệu — để biết mục này lấy từ đâu khi cần đối chiếu. */
-const NHAN_NGUON: Record<string, string> = {
+const SOURCE_LABELS: Record<string, string> = {
   postgres: "PostgreSQL",
   neo4j: "Neo4j",
   "es+qdrant": "ES + Qdrant",
@@ -72,12 +72,12 @@ const NHAN_NGUON: Record<string, string> = {
 };
 
 /** Danh sách ngữ cảnh, gọn: mỗi mục vài dòng, phần dài xem trong hộp thoại. */
-export function NguCanhBangChung({
+export function EvidenceContext({
   items,
   dayDu = false,
   loaiHienThi,
 }: {
-  items: MucNguCanh[];
+  items: ContextItem[];
   /** `true` = hiện đầy đủ, không cắt dòng (dùng trong hộp thoại). */
   dayDu?: boolean;
   /**
@@ -101,7 +101,7 @@ export function NguCanhBangChung({
       {items.map((muc, i) => (
         <li key={`${muc.procedureCode ?? muc.title}-${i}`} className="py-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="info">{loaiHienThi ?? NHAN_LOAI[muc.kind] ?? muc.kind}</Badge>
+            <Badge tone="info">{loaiHienThi ?? KIND_LABELS[muc.kind] ?? muc.kind}</Badge>
             {muc.procedureCode ? (
               muc.detailUrl ? (
                 <a
@@ -138,9 +138,9 @@ export function NguCanhBangChung({
                 vector #{muc.vectorRank}
               </span>
             ) : null}
-            {muc.provenance && NHAN_NGUON[muc.provenance] !== NHAN_LOAI[muc.kind] ? (
+            {muc.provenance && SOURCE_LABELS[muc.provenance] !== KIND_LABELS[muc.kind] ? (
               <span className="ml-auto text-[11px] text-text-secondary">
-                {NHAN_NGUON[muc.provenance] ?? muc.provenance}
+                {SOURCE_LABELS[muc.provenance] ?? muc.provenance}
               </span>
             ) : null}
           </div>
@@ -163,7 +163,7 @@ export function NguCanhBangChung({
   );
 }
 
-export function KetQuaHaiBen({
+export function TwoSideResult({
   traLoi,
   ghiChuTraLoi,
   nguon,
@@ -179,8 +179,8 @@ export function KetQuaHaiBen({
   /** Ghi chú ngắn dưới khung trống — bỏ trống thì chỉ hiện tiêu đề. */
   ghiChuTraLoi?: string;
   /** Nguồn sẽ dùng để trả lời (mã thủ tục, văn bản, mục nội dung). */
-  nguon?: NguonTraLoi[];
-  nguCanh?: DongNguCanh[];
+  nguon?: AnswerSource[];
+  nguCanh?: ContextRow[];
   /** Nội dung ngữ cảnh tuỳ biến (ví dụ danh sách bằng chứng). Thay cho ``nguCanh``. */
   noiDungNguCanh?: ReactNode;
   /** Nội dung chi tiết, chỉ hiện khi mở hộp thoại. */
@@ -256,7 +256,7 @@ export function KetQuaHaiBen({
             {tieuDeNguCanh}
             {huyHieuNguCanh}
           </h3>
-          {chiTiet ? <ChiTietModal nhan={nhanChiTiet}>{chiTiet}</ChiTietModal> : null}
+          {chiTiet ? <DetailModal nhan={nhanChiTiet}>{chiTiet}</DetailModal> : null}
         </header>
 
         {noiDungNguCanh ? (
@@ -299,20 +299,20 @@ export function KetQuaHaiBen({
  * markdown đầy đủ: nội dung này do mô hình sinh, không phải tài liệu.
  */
 /** Hộp thoại chi tiết: mở bằng nút, đóng bằng Esc, nút đóng, hoặc bấm ra ngoài. */
-function ChiTietModal({ nhan, children }: { nhan: string; children: ReactNode }) {
+function DetailModal({ nhan, children }: { nhan: string; children: ReactNode }) {
   const [mo, setMo] = useState(false);
 
   useEffect(() => {
     if (!mo) return;
-    const xuLy = (event: KeyboardEvent) => {
+    const process = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMo(false);
     };
-    document.addEventListener("keydown", xuLy);
+    document.addEventListener("keydown", process);
     // Khoá cuộn nền: hộp thoại dài mà nền vẫn cuộn thì rất khó đọc.
     const cu = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", xuLy);
+      document.removeEventListener("keydown", process);
       document.body.style.overflow = cu;
     };
   }, [mo]);

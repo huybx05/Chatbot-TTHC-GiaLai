@@ -139,12 +139,12 @@ def document_issuing_agency(document_code: str) -> str | None:
     """
     if "/" not in document_code:
         return None
-    duoi = document_code.rsplit("/", 1)[-1].strip().upper()
-    if not duoi:
+    suffix = document_code.rsplit("/", 1)[-1].strip().upper()
+    if not suffix:
         return None
-    for hau_to, co_quan in DOCUMENT_ISSUER_SUFFIX:
-        if duoi.startswith(hau_to):
-            return co_quan
+    for suffix_prefix, agency in DOCUMENT_ISSUER_SUFFIX:
+        if suffix.startswith(suffix_prefix):
+            return agency
     return None
 
 #: Bốn vai trò cơ quan — tách thành BỐN cạnh riêng (§4.3b nhóm A).
@@ -613,13 +613,13 @@ def main(argv: list[str] | None = None) -> int:
         ):
             document_rows.append({"thu_tuc": code, "key": document_code, "ten": document_name})
             # Suy cơ quan ban hành từ hậu tố số hiệu — xem DOCUMENT_ISSUER_SUFFIX.
-            co_quan = document_issuing_agency(document_code)
-            if co_quan:
+            agency = document_issuing_agency(document_code)
+            if agency:
                 document_agency_rows.append(
                     {
                         "van_ban": document_code,
-                        "key": normalize_key(co_quan),
-                        "name": co_quan,
+                        "key": normalize_key(agency),
+                        "name": agency,
                     }
                 )
 
@@ -674,14 +674,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"      {NODE_DECISION:16} {len({x['key'] for x in decision_rows}):5}")
 
     # Cơ quan ban hành văn bản: chỉ in khi suy được, kèm tỉ lệ để biết độ phủ thật.
-    doc_ma = {x["key"] for x in document_rows}
-    doc_co_co_quan = {x["van_ban"] for x in document_agency_rows}
+    document_keys = {x["key"] for x in document_rows}
+    documents_with_agency = {x["van_ban"] for x in document_agency_rows}
     print(
         f"      Văn bản suy được cơ quan ban hành: "
-        f"{len(doc_co_co_quan)}/{len(doc_ma)}"
+        f"{len(documents_with_agency)}/{len(document_keys)}"
         + (
-            f" = {len(doc_co_co_quan) / len(doc_ma):.0%}"
-            if doc_ma
+            f" = {len(documents_with_agency) / len(document_keys):.0%}"
+            if document_keys
             else ""
         )
     )
@@ -819,11 +819,11 @@ def main(argv: list[str] | None = None) -> int:
                     rows=related_rows,
                     run_id=args.run_id,
                 ).consume()
-                ten_moi = len({r["key"] for r in related_rows})
+                distinct_names = len({r["key"] for r in related_rows})
                 print(
                     f"  ✅ {NODE_PROCEDURE + ' [:THU_TUC_LIEN_QUAN]':26} "
                     f"{len(related_rows):5} dòng "
-                    f"({ten_moi} tên, is_inferred = true)"
+                    f"({distinct_names} tên, is_inferred = true)"
                 )
 
             if interlinked_rows:
@@ -832,11 +832,11 @@ def main(argv: list[str] | None = None) -> int:
                     rows=interlinked_rows,
                     run_id=args.run_id,
                 ).consume()
-                ten_moi = len({r["key"] for r in interlinked_rows})
+                distinct_names = len({r["key"] for r in interlinked_rows})
                 print(
                     f"  ✅ {NODE_PROCEDURE + ' [:THANH_PHAN_CUA]':26} "
                     f"{len(interlinked_rows):5} dòng "
-                    f"({ten_moi} tên, is_inferred = true)"
+                    f"({distinct_names} tên, is_inferred = true)"
                 )
 
             # Chỉ mục để truy vấn nhanh. Tạo IF NOT EXISTS nên chạy lại vô hại.

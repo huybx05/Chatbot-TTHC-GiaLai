@@ -112,6 +112,7 @@ def apply_memory_to_groundings(
             "alias",
             "mention_vector",
             "rerank",
+            "linked_child",
         }:
             continue
 
@@ -204,6 +205,7 @@ def apply_memory_anchor_to_groundings(
                         "alias",
                         "mention_vector",
                         "rerank",
+                        "linked_child",
                     }
                 )
             )

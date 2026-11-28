@@ -174,7 +174,7 @@ def filter_by_facet(items: list[dict[str, Any]], facet: str) -> list[dict[str, A
     return [
         item
         for item in items
-        if sections.khia_canh_cua(str(item.get("section_type") or "")) == facet
+        if sections.facet_of(str(item.get("section_type") or "")) == facet
     ]
 
 
@@ -219,7 +219,7 @@ async def _constraint_entity(
 async def _run_section(
     task: Task, question: str, *, case_question: str = ""
 ) -> ToolResult:
-    rows, error = await sections.theo_khia_canh_checked(
+    rows, error = await sections.by_facet_checked(
         list(task.procedure_codes), [task.facet]
     )
     if error:
@@ -255,9 +255,9 @@ async def _run_fact(task: Task) -> ToolResult:
 async def _run_graph(
     task: Task, question: str, vector_source: _VectorSource
 ) -> ToolResult:
-    entity, loi_dieu_kien = await _constraint_entity(task)
+    entity, condition_error = await _constraint_entity(task)
     if task.constraints and entity is None:
-        return ToolResult([], status=STATUS_UNSUPPORTED, error=loi_dieu_kien)
+        return ToolResult([], status=STATUS_UNSUPPORTED, error=condition_error)
     if entity is None and task.subject_kind in {
         "agency",
         "field",
@@ -395,7 +395,7 @@ async def _run_procedure_search(
     }
     if candidates and task.facet in content_facets:
         top_code = candidates[0].procedure_code
-        rows, section_error = await sections.theo_khia_canh_checked(
+        rows, section_error = await sections.by_facet_checked(
             [top_code], [task.facet]
         )
         if section_error:

@@ -29,15 +29,15 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def _sach_trang_thai():
     """Mỗi bài kiểm bắt đầu với bộ đếm và cache rỗng."""
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
     ban_sao_limit = chat_api.RATE_LIMIT
     ban_sao_ttl = chat_api.CACHE_TTL_S
     yield
     chat_api.RATE_LIMIT = ban_sao_limit
     chat_api.CACHE_TTL_S = ban_sao_ttl
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
 
 
 def _ket_qua(**ghi_de: object) -> dict:
@@ -328,7 +328,7 @@ def test_khong_ro_thu_tuc_thi_giu_moi_nguon_khac_nhau(monkeypatch: pytest.Monkey
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def _doc_sse(duong_dan: str, cau: str) -> list[tuple[str, dict]]:
+def _read_sse(duong_dan: str, cau: str) -> list[tuple[str, dict]]:
     """Đọc toàn bộ khung SSE thành ``[(event, data)]``."""
     su_kien: list[tuple[str, dict]] = []
     with client.stream("POST", duong_dan, json={"question": cau}) as phan_hoi:
@@ -385,7 +385,7 @@ def _gan_stream(monkeypatch: pytest.MonkeyPatch, mau: list[str] | None = None) -
 
 def test_sse_phat_meta_roi_tung_mau_roi_done(monkeypatch: pytest.MonkeyPatch) -> None:
     _gan_stream(monkeypatch)
-    su_kien = _doc_sse("/chat/stream", "phí bao nhiêu?")
+    su_kien = _read_sse("/chat/stream", "phí bao nhiêu?")
 
     assert su_kien[0][0] == "start", "phải mở luồng ngay, trước khi tra cứu"
     assert su_kien[1][0] == "meta"
@@ -411,7 +411,7 @@ def test_sse_persist_cau_tra_loi_da_stream(monkeypatch: pytest.MonkeyPatch) -> N
         return True
 
     monkeypatch.setattr(chat_api, "_persist_message", fake_persist)
-    _doc_sse("/chat/stream", "phí bao nhiêu?")
+    _read_sse("/chat/stream", "phí bao nhiêu?")
 
     assistant = [content for role, content in saved if role == "assistant"]
     assert assistant == ["Thủ tục **miễn phí**."]
@@ -439,7 +439,7 @@ def test_sse_cau_hoi_lai_khong_co_delta(monkeypatch: pytest.MonkeyPatch) -> None
         )
 
     monkeypatch.setattr(retrieval, "retrieve", fake_retrieve)
-    su_kien = _doc_sse("/chat/stream", "đổi sổ đỏ")
+    su_kien = _read_sse("/chat/stream", "đổi sổ đỏ")
 
     assert [t for t, _ in su_kien] == ["start", "meta", "done"]
     assert su_kien[1][1]["status"] == "clarify"
@@ -476,7 +476,7 @@ def test_sse_loi_truoc_khi_phat_thi_tra_cau_du_phong(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(retrieval, "retrieve", fake_retrieve)
     monkeypatch.setattr(answer_module, "sinh_stream", hong)
 
-    su_kien = _doc_sse("/chat/stream", "phí bao nhiêu?")
+    su_kien = _read_sse("/chat/stream", "phí bao nhiêu?")
     assert [t for t, _ in su_kien] == ["start", "meta", "done"]
     assert su_kien[-1][1]["streamed"] is False
     assert su_kien[-1][1]["answer"].strip()
@@ -508,8 +508,8 @@ def test_sse_cau_lap_lai_phat_lai_thanh_tung_mau(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(retrieval, "retrieve", fake_retrieve)
     monkeypatch.setattr(answer_module, "sinh_stream", fake_stream)
 
-    _doc_sse("/chat/stream", "phí?")
-    su_kien = _doc_sse("/chat/stream", "phí?")
+    _read_sse("/chat/stream", "phí?")
+    su_kien = _read_sse("/chat/stream", "phí?")
 
     assert dem["lan"] == 1, "câu lặp lại phải dùng cache"
     ten = [t for t, _ in su_kien]
@@ -531,13 +531,13 @@ def test_sse_cau_lap_lai_phat_lai_thanh_tung_mau(monkeypatch: pytest.MonkeyPatch
 
 def test_sse_cau_moi_khong_bi_danh_dau_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     _gan_stream(monkeypatch)
-    su_kien = _doc_sse("/chat/stream", "phí bao nhiêu?")
+    su_kien = _read_sse("/chat/stream", "phí bao nhiêu?")
     assert su_kien[1][1]["cached"] is False
 
 
 def test_cat_mau_khong_che_doi_tu() -> None:
     """Cắt theo ranh giới từ — không để một từ bị chẻ đôi giữa hai mẩu."""
-    mau = chat_api._cat_mau("Thủ tục cấp Giấy xác nhận tình trạng hôn nhân", co=20)
+    mau = chat_api._split_chunks("Thủ tục cấp Giấy xác nhận tình trạng hôn nhân", chunk_size=20)
     assert "".join(mau).split() == "Thủ tục cấp Giấy xác nhận tình trạng hôn nhân".split()
     assert all(len(m) <= 21 for m in mau), "mỗi mẩu không vượt quá cỡ đã đặt"
 
@@ -572,13 +572,13 @@ def test_nguon_co_ngay_ca_khi_khong_sinh(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_sse_truyen_coverage_vao_buoc_sinh(monkeypatch: pytest.MonkeyPatch) -> None:
     dem = _gan_stream(monkeypatch)
-    _doc_sse("/chat/stream", "phí bao nhiêu?")
+    _read_sse("/chat/stream", "phí bao nhiêu?")
     assert dem["coverage"] == [
         {"request_index": 0, "status": "covered", "facet": "fee"}
     ]
 
 
-def _file_mau() -> repository.DocumentRecord:
+def _load_form_files() -> repository.DocumentRecord:
     return repository.DocumentRecord(
         id=UUID("4a5bf271-241c-47b0-a497-c77b85e0bb94"),
         procedure_code="1.001699",
@@ -613,7 +613,7 @@ def test_ho_so_co_file_thi_tra_kem_documents(
     )
     monkeypatch.setattr(
         "backend.app.documents.repository.list_documents",
-        lambda code: [_file_mau()],
+        lambda code: [_load_form_files()],
     )
 
     du_lieu = client.post("/chat", json={"question": "hồ sơ gồm gì?"}).json()
@@ -642,7 +642,7 @@ def test_khong_hoi_ho_so_thi_khong_tra_documents(
 
     def fake_list(code: str):
         called["value"] = True
-        return [_file_mau()]
+        return [_load_form_files()]
 
     monkeypatch.setattr(
         "backend.app.documents.repository.list_documents",
@@ -711,10 +711,10 @@ def test_sse_meta_co_documents_khi_hoi_ho_so(
     monkeypatch.setattr(answer_module, "sinh_stream", fake_stream)
     monkeypatch.setattr(
         "backend.app.documents.repository.list_documents",
-        lambda code: [_file_mau()],
+        lambda code: [_load_form_files()],
     )
 
-    su_kien = _doc_sse("/chat/stream", "hồ sơ gồm gì?")
+    su_kien = _read_sse("/chat/stream", "hồ sơ gồm gì?")
 
     assert su_kien[1][0] == "meta"
     final_meta = [
@@ -737,7 +737,7 @@ def test_sse_cau_hoi_lai_co_message_id_de_feedback(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(retrieval, "retrieve", fake_retrieve)
     monkeypatch.setattr(chat_api, "_persist_message", fake_persist)
 
-    su_kien = _doc_sse("/chat/stream", "đổi sổ đỏ")
+    su_kien = _read_sse("/chat/stream", "đổi sổ đỏ")
 
     assert su_kien[-1][1]["message_id"] == "msg-clarify-1"
 
@@ -745,7 +745,7 @@ def test_sse_cau_hoi_lai_co_message_id_de_feedback(monkeypatch: pytest.MonkeyPat
 def test_faq_ho_so_dinh_kem_file_tu_kho(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         chat_api,
-        "_file_mau",
+        "_load_form_files",
         lambda code: [
             chat_api.DocumentResponse(
                 id="doc-1",

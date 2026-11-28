@@ -37,9 +37,9 @@ from __future__ import annotations
 from typing import Any
 
 from backend.app.memory.types import SessionMemory
-from backend.app.workflow.run import RunResult, ask, tom_tat
+from backend.app.workflow.run import RunResult, ask, summarize
 
-__all__ = ["retrieve", "retrieve_full", "RunResult", "ask", "tom_tat"]
+__all__ = ["retrieve", "retrieve_full", "RunResult", "ask", "summarize"]
 
 
 async def retrieve(
@@ -56,7 +56,7 @@ async def retrieve(
     force_branch: str = "",
 ) -> dict[str, Any]:
     """Trả lời một câu hỏi, dạng **từ điển** để API gửi thẳng ra ngoài."""
-    ket_qua = await ask(
+    result = await ask(
         question,
         original_question=original_question,
         memory_anchor=memory_anchor,
@@ -68,7 +68,7 @@ async def retrieve(
         memory=memory,
         force_branch=force_branch,
     )
-    return ket_qua.to_dict()
+    return result.to_dict()
 
 
 async def retrieve_full(

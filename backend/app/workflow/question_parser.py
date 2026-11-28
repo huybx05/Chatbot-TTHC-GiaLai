@@ -42,7 +42,7 @@ from backend.app.workflow.question_frame import (
     SubjectType,
 )
 from backend.app.workflow.router_rules import PartSpec, RouterDecision
-from backend.app.workflow.state import NEED_HOP_LE, BranchSignal, ClarifyInfo
+from backend.app.workflow.state import VALID_NEEDS, BranchSignal, ClarifyInfo
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ PARSER_TEMPERATURE = 0.0
 #: Khi parser nói out_of_scope nhưng resolver vẫn có thủ tục gần,
 #: chỉ hỏi lại nếu ứng viên đủ mạnh. Không tự động trả lời.
 SCOPE_CLARIFY_MIN_CONFIDENCE = 0.70
-TAT_SUY_NGHI: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
+DISABLE_THINKING: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 CACHE_MAX = 512
 MAX_SUBJECTS = 6
 MAX_REQUESTS = 8
@@ -59,7 +59,7 @@ MAX_CONSTRAINTS = 8
 MAX_TEXT_CHARS = 500
 MAX_SCENARIO_CHARS = 500
 
-CONTENT_FACETS = frozenset(NEED_HOP_LE)
+CONTENT_FACETS = frozenset(VALID_NEEDS)
 GRAPH_FACETS = frozenset(
     {
         Facet.ISSUING_AGENCY.value,
@@ -143,6 +143,8 @@ Quy tắc:
   subject_mentions phải có thực thể đó và request dùng facet tương ứng
   (issuing_agency / implementing_agency / administrative_level / field / domain_group),
   không gạt về general_info.
+- Hỏi thủ tục "có áp dụng cho" một nhóm/đối tượng cụ thể hay không -> target_audience,
+  operation=check; không dùng requirements cho câu hỏi phạm vi áp dụng.
 - Hỏi "cấp thực hiện", "cấp nào", "thực hiện ở cấp nào" -> administrative_level;
   không dùng implementing_agency cho câu hỏi về cấp.
 - Hỏi "cơ quan thực hiện", "đơn vị thực hiện", "ai xử lý" -> implementing_agency;
@@ -407,7 +409,7 @@ async def _call_model(client: AsyncOpenAI, messages: list[dict[str, str]]):
         "response_format": {"type": "json_object"},
     }
     if _supports_disable_thinking:
-        params["extra_body"] = TAT_SUY_NGHI
+        params["extra_body"] = DISABLE_THINKING
     try:
         return await client.chat.completions.create(**params)
     except Exception as exc:  # noqa: BLE001

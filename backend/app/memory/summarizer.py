@@ -36,7 +36,7 @@ class SummaryError(RuntimeError):
     """Không tạo được summary; caller phải fallback, không chặn chat."""
 
 
-TAT_SUY_NGHI: dict[str, Any] = {
+DISABLE_THINKING: dict[str, Any] = {
     "chat_template_kwargs": {"enable_thinking": False}
 }
 
@@ -222,7 +222,7 @@ async def _call_llm(prompt: str) -> str:
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.0,
-        "extra_body": TAT_SUY_NGHI,
+        "extra_body": DISABLE_THINKING,
     }
     try:
         try:

@@ -46,7 +46,7 @@ TIMEOUT_S = 45.0
 
 #: Số mục ngữ cảnh tối đa đưa vào lời dẫn. Sáu đoạn đã đủ cho một câu trả lời; nhiều hơn thì
 #: mô hình bắt đầu trộn các thủ tục khác nhau.
-TOI_DA_MUC = 100_000
+MAX_ITEMS = 100_000
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -119,7 +119,9 @@ nêu cùng một khía cạnh cho cả hai, rồi kết luận chênh lệch n�
 
 Tuyệt đối **không** viết `[1]`, `[2]`, `(1)`, `nguồn 1` hay bất kỳ ký hiệu đánh số nào vào câu
 trả lời. Giao diện tự hiện danh sách nguồn kèm đường dẫn bên dưới, nên số hiệu chỉ làm câu chữ
-rối. Cũng **không** chép đường dẫn (http…) vào câu trả lời — giao diện lo phần đó.
+rối. Mặc định **không** chép đường dẫn (http…) vào câu trả lời — giao diện lo phần đó.
+Ngoại lệ: nếu người dùng hỏi rõ “đường link”, “link”, “URL” hoặc “xem ở đâu”, được trả về đúng
+``detail_url`` của thủ tục trong ngữ cảnh; tuyệt đối không tự tạo hoặc đoán URL.
 
 Yêu cầu duy nhất về nguồn: mọi khẳng định phải **lấy từ** ngữ cảnh, không được thêm.
 
@@ -188,12 +190,13 @@ có."* Không cố suy diễn, không trích dẫn gượng ép.
 - Không hứa hẹn về thời gian xử lý thực tế ngoài con số trong ngữ cảnh.
 - Không thêm phần "Lưu ý" ngoài ngữ cảnh. Nếu ngữ cảnh có case "Lưu ý" và câu hỏi là
   hồ sơ chung, phải nêu đầy đủ case đó; nếu người dùng hỏi riêng, chỉ nêu case đó.
-- Không in đường dẫn, không in số hiệu nguồn.
+- Mặc định không in đường dẫn, không in số hiệu nguồn. Ngoại lệ: người dùng hỏi rõ link/URL/
+  xem ở đâu thì in đúng ``detail_url`` trong ngữ cảnh; không tự tạo URL.
 """
 
 
 #: Nhãn nguồn theo loại bằng chứng — trùng với nhãn trên giao diện để người đọc đối chiếu được.
-NHAN_NGUON = {
+SOURCE_LABELS = {
     "fact": "PostgreSQL",
     "graph": "Neo4j",
     "chunk": "Hybrid",
@@ -201,7 +204,7 @@ NHAN_NGUON = {
 }
 
 #: Nhãn tiếng Việt của chín khía cạnh — dùng khi nói với mô hình "mục này không có dữ liệu".
-NHAN_KHIA_CANH = {
+FACET_LABELS = {
     "required_documents": "thành phần hồ sơ",
     "notes": "lưu ý của hồ sơ",
     "steps": "trình tự thực hiện",
@@ -272,42 +275,46 @@ class AnswerError(RuntimeError):
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def _nhan_muc(muc: dict[str, Any]) -> str:
+def _label_evidence(item: dict[str, Any]) -> str:
     """Một dòng tiêu đề cho mục ngữ cảnh: nguồn · thủ tục · loại thông tin."""
-    nguon = NHAN_NGUON.get(str(muc.get("kind") or ""), "?")
-    phan = [f"Nguồn: {nguon}"]
-    metadata = muc.get("metadata") or {}
+    source = SOURCE_LABELS.get(str(item.get("kind") or ""), "?")
+    parts = [f"Nguồn: {source}"]
+    metadata = item.get("metadata") or {}
     subject_code = str(metadata.get("subject_code") or "")
     if subject_code:
         subject_name = str(metadata.get("subject_name") or "")
-        phan.append(
+        parts.append(
             f"Quan hệ của thủ tục {subject_code}"
             + (f" — {subject_name}" if subject_name else "")
         )
 
-    ma = str(muc.get("procedure_code") or "")
-    ten = str(muc.get("procedure_name") or "")
-    if ma:
-        phan.append(f"Thủ tục {ma}" + (f" — {ten}" if ten else ""))
-    elif ten:
-        phan.append(f"Thủ tục: {ten}")
+    code = str(item.get("procedure_code") or "")
+    name = str(item.get("procedure_name") or "")
+    if code:
+        parts.append(f"Thủ tục {code}" + (f" — {name}" if name else ""))
+    elif name:
+        parts.append(f"Thủ tục: {name}")
 
-    loai = str(muc.get("title") or muc.get("section_type") or "")
-    if muc.get("part_title"):
-        loai = f"{muc['part_title']} · {loai}" if loai else str(muc["part_title"])
-    if loai:
-        phan.append(loai)
+    section_title = str(item.get("title") or item.get("section_type") or "")
+    if item.get("part_title"):
+        section_title = (
+            f"{item['part_title']} · {section_title}"
+            if section_title
+            else str(item["part_title"])
+        )
+    if section_title:
+        parts.append(section_title)
 
-    return " · ".join(phan)
+    return " · ".join(parts)
 
 
-def nhan_trich_dan(muc: dict[str, Any]) -> str:
+def citation_label(item: dict[str, Any]) -> str:
     """Nhãn ngắn để hiện dưới dạng chip nguồn trên giao diện."""
-    ma = str(muc.get("procedure_code") or "")
-    if ma:
-        return ma
-    tieu_de = str(muc.get("title") or muc.get("section_type") or "")
-    return tieu_de[:40] or NHAN_NGUON.get(str(muc.get("kind") or ""), "nguồn")
+    code = str(item.get("procedure_code") or "")
+    if code:
+        return code
+    title = str(item.get("title") or item.get("section_type") or "")
+    return title[:40] or SOURCE_LABELS.get(str(item.get("kind") or ""), "nguồn")
 
 
 def _status_map(coverage: Sequence[dict[str, Any]]) -> dict[int, str]:
@@ -317,11 +324,11 @@ def _status_map(coverage: Sequence[dict[str, Any]]) -> dict[int, str]:
     }
 
 
-def _chon_evidence(
+def _select_evidence(
     evidence: Sequence[dict[str, Any]],
     requests: Sequence[dict[str, Any]] = (),
     coverage: Sequence[dict[str, Any]] = (),
-    toi_da: int = TOI_DA_MUC,
+    limit: int = MAX_ITEMS,
 ) -> list[tuple[int | None, dict[str, Any]]]:
     """Chọn mục ngữ cảnh **công bằng theo từng ý**, không cắt máy móc theo thứ tự.
 
@@ -355,60 +362,60 @@ def _chon_evidence(
 
     # Hồ sơ theo case phải giữ đủ case, không bị cắt bởi quota chung.
     if any((m.get("metadata") or {}).get("case_order") for m in items):
-        toi_da = max(toi_da, len(items))
+        limit = max(limit, len(items))
 
     if not requests:
-        return [(None, muc) for muc in items[:toi_da]]
+        return [(None, item) for item in items[:limit]]
 
     status = _status_map(coverage)
-    theo_yeu_cau: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(requests))}
-    ngoai: list[dict[str, Any]] = []
-    for muc in items:
-        key = muc.get("request_index")
-        if key is None or int(key) not in theo_yeu_cau:
-            ngoai.append(muc)
+    by_request: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(requests))}
+    unassigned: list[dict[str, Any]] = []
+    for item in items:
+        key = item.get("request_index")
+        if key is None or int(key) not in by_request:
+            unassigned.append(item)
         else:
-            theo_yeu_cau[int(key)].append(muc)
+            by_request[int(key)].append(item)
 
-    chon: list[tuple[int | None, dict[str, Any]]] = []
-    lay: dict[int, int] = {i: 0 for i in range(len(requests))}
+    selected: list[tuple[int | None, dict[str, Any]]] = []
+    used: dict[int, int] = {i: 0 for i in range(len(requests))}
 
     # Vòng 1: mỗi ý covered một mục (tối đa 2) — bảo đảm không ý nào bị bỏ trắng.
     for index in range(len(requests)):
         if status.get(index) != "covered":
             continue
-        for muc in theo_yeu_cau[index][:2]:
-            if len(chon) >= toi_da:
+        for item in by_request[index][:2]:
+            if len(selected) >= limit:
                 break
-            chon.append((index, muc))
-            lay[index] += 1
+            selected.append((index, item))
+            used[index] += 1
 
     # Vòng 2: chia đều phần còn lại.
-    while len(chon) < toi_da:
-        them = False
+    while len(selected) < limit:
+        added = False
         for index in range(len(requests)):
-            if len(chon) >= toi_da:
+            if len(selected) >= limit:
                 break
-            if lay[index] < len(theo_yeu_cau[index]):
-                chon.append((index, theo_yeu_cau[index][lay[index]]))
-                lay[index] += 1
-                them = True
-        if not them:
+            if used[index] < len(by_request[index]):
+                selected.append((index, by_request[index][used[index]]))
+                used[index] += 1
+                added = True
+        if not added:
             break
 
     # Vòng 3: bằng chứng không gắn ý (dữ liệu cũ) — xếp cuối.
-    for muc in ngoai:
-        if len(chon) >= toi_da:
+    for item in unassigned:
+        if len(selected) >= limit:
             break
-        chon.append((None, muc))
-    return chon
+        selected.append((None, item))
+    return selected
 
 
-def _muc_dung_duoc(
-    evidence: Sequence[dict[str, Any]], toi_da: int
+def _usable_evidence(
+    evidence: Sequence[dict[str, Any]], limit: int
 ) -> list[tuple[int, dict[str, Any]]]:
     """Tương thích cũ: đánh số danh sách đã chọn (không có thông tin ý)."""
-    return [(i, muc) for i, (_, muc) in enumerate(_chon_evidence(evidence, toi_da=toi_da), 1)]
+    return [(i, item) for i, (_, item) in enumerate(_select_evidence(evidence, limit=limit), 1)]
 
 
 def _clean_context(content: object, section_type: str = "") -> str:
@@ -448,7 +455,7 @@ def _context_content(item: dict[str, Any]) -> str:
 def build_context(
     evidence: Sequence[dict[str, Any]],
     *,
-    toi_da: int = TOI_DA_MUC,
+    limit: int = MAX_ITEMS,
     requests: Sequence[dict[str, Any]] = (),
     coverage: Sequence[dict[str, Any]] = (),
 ) -> tuple[str, tuple[str, ...]]:
@@ -457,55 +464,55 @@ def build_context(
     Mỗi ý có tiêu đề ``### Ý n — <khía cạnh>``; ý không có bằng chứng ghi rõ trạng thái hệ thống
     (không có dữ liệu / nguồn lỗi / chưa hỗ trợ), không để mô hình tự đoán.
     """
-    chon = _chon_evidence(evidence, requests, coverage, toi_da)
+    selected = _select_evidence(evidence, requests, coverage, limit)
     if not requests:
-        dong: list[str] = []
-        nhan: list[str] = []
-        for _, muc in chon:
-            dong.append(f"### {_nhan_muc(muc)}")
-            dong.append(_context_content(muc))
-            dong.append("")
-            nhan.append(nhan_trich_dan(muc))
-        return "\n".join(dong).strip(), tuple(nhan)
+        lines: list[str] = []
+        labels: list[str] = []
+        for _, item in selected:
+            lines.append(f"### {_label_evidence(item)}")
+            lines.append(_context_content(item))
+            lines.append("")
+            labels.append(citation_label(item))
+        return "\n".join(lines).strip(), tuple(labels)
 
     status = _status_map(coverage)
-    theo_yeu_cau: dict[int | None, list[dict[str, Any]]] = {}
-    for index, muc in chon:
-        theo_yeu_cau.setdefault(index, []).append(muc)
+    by_request: dict[int | None, list[dict[str, Any]]] = {}
+    for index, item in selected:
+        by_request.setdefault(index, []).append(item)
 
-    dong = []
-    nhan = []
+    lines = []
+    labels = []
     for index, request in enumerate(requests):
         facet = str(request.get("facet") or "")
-        label = NHAN_KHIA_CANH.get(facet, facet or "nội dung")
-        dong.append(f"### Ý {index + 1} — {label}")
-        muc_cua_y = theo_yeu_cau.get(index, [])
-        if not muc_cua_y:
-            trang_thai = STATUS_TEXT.get(status.get(index, ""), "chưa có dữ liệu")
-            dong.append(f"(Trạng thái: {trang_thai})")
-            dong.append("")
+        label = FACET_LABELS.get(facet, facet or "nội dung")
+        lines.append(f"### Ý {index + 1} — {label}")
+        items_for_request = by_request.get(index, [])
+        if not items_for_request:
+            status_text = STATUS_TEXT.get(status.get(index, ""), "chưa có dữ liệu")
+            lines.append(f"(Trạng thái: {status_text})")
+            lines.append("")
             continue
-        for muc in muc_cua_y:
-            dong.append(_nhan_muc(muc))
-            dong.append(_context_content(muc))
-            dong.append("")
-            nhan.append(nhan_trich_dan(muc))
+        for item in items_for_request:
+            lines.append(_label_evidence(item))
+            lines.append(_context_content(item))
+            lines.append("")
+            labels.append(citation_label(item))
 
-    if theo_yeu_cau.get(None):
-        dong.append("### Nguồn bổ sung")
-        for muc in theo_yeu_cau[None]:
-            dong.append(_nhan_muc(muc))
-            dong.append(_context_content(muc))
-            dong.append("")
-            nhan.append(nhan_trich_dan(muc))
+    if by_request.get(None):
+        lines.append("### Nguồn bổ sung")
+        for item in by_request[None]:
+            lines.append(_label_evidence(item))
+            lines.append(_context_content(item))
+            lines.append("")
+            labels.append(citation_label(item))
 
-    return "\n".join(dong).strip(), tuple(nhan)
+    return "\n".join(lines).strip(), tuple(labels)
 
 
 def build_citations(
     evidence: Sequence[dict[str, Any]],
     *,
-    toi_da: int = TOI_DA_MUC,
+    limit: int = MAX_ITEMS,
     requests: Sequence[dict[str, Any]] = (),
     coverage: Sequence[dict[str, Any]] = (),
 ) -> tuple[dict[str, str], ...]:
@@ -513,26 +520,30 @@ def build_citations(
 
     Dedupe theo URL/mã để danh sách cơ quan không tạo 25 citation giống hệt nhau.
     """
-    ra: list[dict[str, str]] = []
+    citations: list[dict[str, str]] = []
     seen: set[tuple[str, str, str, str]] = set()
-    for _, muc in _chon_evidence(evidence, requests, coverage, toi_da):
-        item = {
-            "procedure_code": str(muc.get("procedure_code") or ""),
-            "procedure_name": str(muc.get("procedure_name") or ""),
-            "detail_url": str(muc.get("detail_url") or ""),
-            "document_code": str(muc.get("document_code") or ""),
+    for _, evidence_item in _select_evidence(evidence, requests, coverage, limit):
+        citation = {
+            "procedure_code": str(evidence_item.get("procedure_code") or ""),
+            "procedure_name": str(evidence_item.get("procedure_name") or ""),
+            "detail_url": str(evidence_item.get("detail_url") or ""),
+            "document_code": str(evidence_item.get("document_code") or ""),
             "section": (
-                str(muc.get("title") or "")
-                if str(muc.get("kind") or "") in {"chunk", "section"}
+                str(evidence_item.get("title") or "")
+                if str(evidence_item.get("kind") or "") in {"chunk", "section"}
                 else ""
             ),
         }
-        if item["detail_url"] or item["procedure_code"] or item["document_code"]:
+        if (
+            citation["detail_url"]
+            or citation["procedure_code"]
+            or citation["document_code"]
+        ):
             key = (
-                item["detail_url"],
-                item["procedure_code"],
-                item["document_code"],
-                item["section"],
+                citation["detail_url"],
+                citation["procedure_code"],
+                citation["document_code"],
+                citation["section"],
             )
         else:
             # Không có định danh nguồn: chỉ gộp khi nội dung thật sự trùng.
@@ -540,14 +551,14 @@ def build_citations(
                 "",
                 "",
                 "",
-                item["section"],
-                str(muc.get("content") or ""),
+                citation["section"],
+                str(evidence_item.get("content") or ""),
             )
         if key in seen:
             continue
         seen.add(key)
-        ra.append(item)
-    return tuple(ra)
+        citations.append(citation)
+    return tuple(citations)
 
 
 def build_request_block(
@@ -562,21 +573,21 @@ def build_request_block(
         for item in coverage
         for index in (item.get("merged_from") or ())
     }
-    dong = ["CÁC Ý CẦN TRẢ LỜI (đúng thứ tự):"]
+    lines = ["CÁC Ý CẦN TRẢ LỜI (đúng thứ tự):"]
     shown = 0
     for index, request in enumerate(requests):
         if index in merged:
             continue
         shown += 1
         facet = str(request.get("facet") or "")
-        nhan = NHAN_KHIA_CANH.get(facet, facet or "nội dung")
+        label = FACET_LABELS.get(facet, facet or "nội dung")
         scenario = " ".join(str(request.get("scenario") or "").split())
         suffix = f" — tình huống: {scenario}" if scenario else ""
-        dong.append(
-            f"{shown}. {nhan} — "
+        lines.append(
+            f"{shown}. {label} — "
             f"{STATUS_TEXT.get(status.get(index, ''), 'chưa xác định')}{suffix}"
         )
-    return "\n".join(dong) + "\n\n"
+    return "\n".join(lines) + "\n\n"
 
 
 #: Câu mô hình dùng để nói "không có dữ liệu". Dùng cho kiểm chứng hậu sinh.
@@ -694,7 +705,7 @@ def _facet_content_present(
 
 def _sentence_matches(sentence: str, facets: Sequence[str]) -> bool:
     for facet in facets:
-        phrases = _facet_phrases(NHAN_KHIA_CANH.get(facet, facet), facet)
+        phrases = _facet_phrases(FACET_LABELS.get(facet, facet), facet)
         if any(phrase in sentence for phrase in phrases):
             return True
     return False
@@ -706,12 +717,12 @@ def _denial_hits_covered(
     """Câu phủ nhận có nói về khía cạnh **đã có bằng chứng** và không phải khía cạnh thiếu."""
     from backend.app.text_norm import strip_accents
 
-    for cau in re.split(r"[.!?\n]+", text):
-        if not DENIAL_PATTERN.search(cau):
+    for sentence in re.split(r"[.!?\n]+", text):
+        if not DENIAL_PATTERN.search(sentence):
             continue
-        chuan = strip_accents(cau).lower()
-        if _sentence_matches(chuan, covered_facets) and not _sentence_matches(
-            chuan, list(thieu)
+        normalized = strip_accents(sentence).lower()
+        if _sentence_matches(normalized, covered_facets) and not _sentence_matches(
+            normalized, list(thieu)
         ):
             return True
     return False
@@ -808,7 +819,7 @@ def verify_contract(
         ):
             continue
         # Fallback từ khóa chỉ dùng khi evidence không mang facet rõ ràng.
-        label = NHAN_KHIA_CANH.get(facet, facet)
+        label = FACET_LABELS.get(facet, facet)
         phrases = _facet_phrases(label, facet)
         if phrases and not any(phrase in strip_accents(clean).lower() for phrase in phrases):
             issues.append(f"missing_covered_facet:{facet}")
@@ -825,12 +836,12 @@ def _clip_fallback_text(text: str, limit: int = 20_000) -> str:
     clean = " ".join(str(text or "").split())
     if len(clean) <= limit:
         return clean
-    cut = clean[:limit]
+    clipped = clean[:limit]
     for separator in (". ", "; ", "! ", "? ", "\n"):
-        index = cut.rfind(separator)
+        index = clipped.rfind(separator)
         if index >= max(120, int(limit * 0.5)):
-            return cut[: index + len(separator)].strip()
-    return cut.rstrip() + "…"
+            return clipped[: index + len(separator)].strip()
+    return clipped.rstrip() + "…"
 
 
 def _format_graph_list_row(content: str) -> str:
@@ -1053,7 +1064,7 @@ def build_graph_list_answer(
 
     Câu đếm/liệt kê có dữ liệu cấu trúc thì không cần mô hình viết lại. Cách này
     tránh việc model tự hỏi lại dù evidence đã có, và tránh cắt danh sách theo
-    ``TOI_DA_MUC``. Chỉ dùng khi **tất cả** ý là ``list`` và mọi evidence đều
+    ``MAX_ITEMS``. Chỉ dùng khi **tất cả** ý là ``list`` và mọi evidence đều
     đến từ Graph.
     """
     if not requests or not evidence:
@@ -1096,42 +1107,42 @@ def build_fallback_answer(
     *,
     requests: Sequence[dict[str, Any]] = (),
     coverage: Sequence[dict[str, Any]] = (),
-    toi_da: int = TOI_DA_MUC,
+    limit: int = MAX_ITEMS,
 ) -> str:
     """Câu trả lời **tất định** từ evidence, dùng khi mô hình vi phạm hợp đồng sau retry."""
-    chon = _chon_evidence(evidence, requests, coverage, toi_da)
-    if not chon:
+    selected = _select_evidence(evidence, requests, coverage, limit)
+    if not selected:
         return ""
     status = _status_map(coverage)
-    theo_yeu_cau: dict[int | None, list[dict[str, Any]]] = {}
-    for index, muc in chon:
-        theo_yeu_cau.setdefault(index, []).append(muc)
+    by_request: dict[int | None, list[dict[str, Any]]] = {}
+    for index, item in selected:
+        by_request.setdefault(index, []).append(item)
 
     if not requests:
-        dong = [
-            _clip_fallback_text(muc.get("content")) for _, muc in chon[:3]
+        lines = [
+            _clip_fallback_text(item.get("content")) for _, item in selected[:3]
         ]
-        return "\n\n".join(d for d in dong if d)
+        return "\n\n".join(d for d in lines if d)
 
-    phan: list[str] = []
+    parts: list[str] = []
     for index, request in enumerate(requests):
         facet = str(request.get("facet") or "")
-        label = NHAN_KHIA_CANH.get(facet, facet or "nội dung")
-        muc_cua_y = theo_yeu_cau.get(index, [])
-        if not muc_cua_y:
-            trang_thai = STATUS_TEXT.get(status.get(index, ""), "chưa có dữ liệu")
-            phan.append(f"**{label}**: {trang_thai}.")
+        label = FACET_LABELS.get(facet, facet or "nội dung")
+        items_for_request = by_request.get(index, [])
+        if not items_for_request:
+            status_text = STATUS_TEXT.get(status.get(index, ""), "chưa có dữ liệu")
+            parts.append(f"**{label}**: {status_text}.")
             continue
-        dong = [f"**{label}**"]
+        lines = [f"**{label}**"]
         # Fallback của câu liệt kê phải giữ đủ các dòng evidence (tối đa 20),
         # không cắt còn 2 dòng. Với câu nội dung, 2 mục là đủ; với danh sách
         # thủ tục, cắt 2 dòng làm mất chính thứ người dùng yêu cầu.
-        for muc in muc_cua_y:
-            noi_dung = " ".join(str(muc.get("content") or "").split())
-            if noi_dung:
-                dong.append(f"- {_clip_fallback_text(noi_dung)}")
-        phan.append("\n".join(dong))
-    return "\n\n".join(phan).strip()
+        for item in items_for_request:
+            content = " ".join(str(item.get("content") or "").split())
+            if content:
+                lines.append(f"- {_clip_fallback_text(content)}")
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts).strip()
 
 
 def _case_label(item: dict[str, Any]) -> str:
@@ -1277,7 +1288,7 @@ def build_messages(
     mô hình suy ra. Đây là điểm mấu chốt: mô hình chỉ thấy ngữ cảnh nên không thể biết dữ liệu
     có gì; để nó tự kết luận "chưa ghi nhận" chính là lỗi đã đo được.
     """
-    ngu_canh, _ = build_context(evidence, requests=requests, coverage=coverage)
+    context_text, _ = build_context(evidence, requests=requests, coverage=coverage)
     fee_note = fee_prompt_note(list(evidence))
     fee_block = f"{fee_note}\n\n" if fee_note else ""
     name_block = (
@@ -1287,10 +1298,10 @@ def build_messages(
         if preferred_name.strip()
         else ""
     )
-    khoi_thieu = ""
+    missing_block = ""
     if thieu and not requests:
-        nhan = ", ".join(NHAN_KHIA_CANH.get(x, x) for x in thieu)
-        khoi_thieu = f"CÁC MỤC KHÔNG CÓ DỮ LIỆU (hệ thống đã tìm, không có):\n{nhan}\n\n"
+        labels = ", ".join(FACET_LABELS.get(x, x) for x in thieu)
+        missing_block = f"CÁC MỤC KHÔNG CÓ DỮ LIỆU (hệ thống đã tìm, không có):\n{labels}\n\n"
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
@@ -1300,8 +1311,8 @@ def build_messages(
                 f"{build_request_block(requests, coverage)}"
                 f"{fee_block}"
                 "NGỮ CẢNH:\n"
-                f"{ngu_canh or '(không có mục ngữ cảnh nào)'}\n\n"
-                f"{khoi_thieu}"
+                f"{context_text or '(không có mục ngữ cảnh nào)'}\n\n"
+                f"{missing_block}"
                 f"{strict_note}"
                 "CÂU HỎI CỦA NGƯỜI DÂN:\n"
                 f"{question}"
@@ -1314,42 +1325,42 @@ def build_messages(
 # GỌI MÔ HÌNH
 # ══════════════════════════════════════════════════════════════════════════
 
-_client_theo_loop: AsyncOpenAI | None = None
-_loop_da_dung: asyncio.AbstractEventLoop | None = None
+_client_for_loop: AsyncOpenAI | None = None
+_loop_closed: asyncio.AbstractEventLoop | None = None
 
 
 def _client() -> AsyncOpenAI:
     """Client **theo event loop hiện tại** — cùng lý do như router: giữ kết nối TLS."""
-    global _client_theo_loop, _loop_da_dung
+    global _client_for_loop, _loop_closed
 
     loop = asyncio.get_running_loop()
-    if _client_theo_loop is None or _loop_da_dung is not loop:
-        if _client_theo_loop is not None:
+    if _client_for_loop is None or _loop_closed is not loop:
+        if _client_for_loop is not None:
             try:
-                _client_theo_loop.close()
+                _client_for_loop.close()
             except Exception:  # noqa: BLE001 — loop cũ đã đóng thì bỏ qua
                 pass
-        _client_theo_loop = AsyncOpenAI(
+        _client_for_loop = AsyncOpenAI(
             base_url=settings.deepseek_base_url,
             api_key=settings.deepseek_api_key,
         )
-        _loop_da_dung = loop
-    return _client_theo_loop
+        _loop_closed = loop
+    return _client_for_loop
 
 
 async def close_client() -> None:
     """Đóng client của loop hiện tại."""
-    global _client_theo_loop, _loop_da_dung
+    global _client_for_loop, _loop_closed
 
-    if _client_theo_loop is not None and _loop_da_dung is asyncio.get_running_loop():
+    if _client_for_loop is not None and _loop_closed is asyncio.get_running_loop():
         try:
-            await _client_theo_loop.close()
+            await _client_for_loop.close()
         finally:
-            _client_theo_loop = None
-            _loop_da_dung = None
+            _client_for_loop = None
+            _loop_closed = None
 
 
-def dang_bat() -> bool:
+def is_enabled() -> bool:
     """Có bật bước sinh câu trả lời không.
 
     **Mặc định BẬT**: không đặt biến môi trường nào thì bước sinh chạy bình thường, vì đó là
@@ -1461,7 +1472,7 @@ async def sinh(
                 model="deterministic_required_documents",
             )
 
-    if not dang_bat():
+    if not is_enabled():
         raise AnswerError("chưa cấu hình SYNTHESIZER_MODEL_NAME / DEEPSEEK_BASE_URL")
 
     if not evidence:
@@ -1471,12 +1482,12 @@ async def sinh(
         question, evidence, thieu=thieu, requests=requests, coverage=coverage,
         preferred_name=preferred_name,
     )
-    nhan = build_citations(evidence, requests=requests, coverage=coverage)
-    bat_dau = time.perf_counter()
+    citations = build_citations(evidence, requests=requests, coverage=coverage)
+    started_at = time.perf_counter()
     client = _client()
 
     try:
-        phan_hoi = await asyncio.wait_for(
+        response = await asyncio.wait_for(
             client.chat.completions.create(
                 model=settings.synthesizer_model_name,
                 messages=messages,  # type: ignore[arg-type]
@@ -1490,32 +1501,32 @@ async def sinh(
     except Exception as exc:  # noqa: BLE001 — mạng/API: đổi thành lỗi có lý do
         raise AnswerError(f"{type(exc).__name__}: {str(exc)[:160]}") from exc
 
-    ms = int((time.perf_counter() - bat_dau) * 1000)
+    ms = int((time.perf_counter() - started_at) * 1000)
     try:
-        text = (phan_hoi.choices[0].message.content or "").strip()
+        text = (response.choices[0].message.content or "").strip()
     except (AttributeError, IndexError) as exc:
         raise AnswerError("phản hồi không có nội dung") from exc
 
     if not text:
         raise AnswerError("mô hình trả chuỗi rỗng")
 
-    su_dung = getattr(phan_hoi, "usage", None)
+    usage = getattr(response, "usage", None)
     await record_usage(
         stage="answer",
         model=settings.synthesizer_model_name,
-        input_tokens=int(getattr(su_dung, "prompt_tokens", 0) or 0),
+        input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
         cached_tokens=int(
-            getattr(getattr(su_dung, "prompt_tokens_details", None), "cached_tokens", 0)
+            getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0)
             or 0
         ),
-        output_tokens=int(getattr(su_dung, "completion_tokens", 0) or 0),
+        output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
     )
     return AnswerResult(
         text=text,
-        citations=nhan,
+        citations=citations,
         ms=ms,
-        tokens_in=int(getattr(su_dung, "prompt_tokens", 0) or 0),
-        tokens_out=int(getattr(su_dung, "completion_tokens", 0) or 0),
+        tokens_in=int(getattr(usage, "prompt_tokens", 0) or 0),
+        tokens_out=int(getattr(usage, "completion_tokens", 0) or 0),
         model=settings.synthesizer_model_name,
     )
 
@@ -1578,7 +1589,7 @@ async def sinh_stream(
             yield text
             return
 
-    if not dang_bat():
+    if not is_enabled():
         raise AnswerError("chưa cấu hình SYNTHESIZER_MODEL_NAME / DEEPSEEK_BASE_URL")
 
     if not evidence:
@@ -1617,20 +1628,20 @@ async def sinh_stream(
     except Exception as exc:  # noqa: BLE001 — mạng/API
         raise AnswerError(f"{type(exc).__name__}: {str(exc)[:160]}") from exc
 
-    da_phat = False
+    has_streamed = False
     stream_usage: Any = None
     try:
-        async for phan in stream:
-            stream_usage = getattr(phan, "usage", None) or stream_usage
+        async for chunk in stream:
+            stream_usage = getattr(chunk, "usage", None) or stream_usage
             try:
-                delta = phan.choices[0].delta.content or ""
+                delta = chunk.choices[0].delta.content or ""
             except (AttributeError, IndexError):
                 continue
             if delta:
-                da_phat = True
+                has_streamed = True
                 yield delta
     except Exception as exc:  # noqa: BLE001 — đứt giữa dòng
-        if not da_phat:
+        if not has_streamed:
             raise AnswerError(f"{type(exc).__name__}: {str(exc)[:160]}") from exc
         # Đã phát được một phần: dừng êm, người dùng thấy phần đã có thay vì mất trắng.
         logger.warning("Stream đứt giữa dòng: %s", str(exc)[:120])
@@ -1650,7 +1661,7 @@ async def sinh_stream(
         output_tokens=int(getattr(stream_usage, "completion_tokens", 0) or 0),
     )
 
-    if not da_phat:
+    if not has_streamed:
         raise AnswerError("mô hình không phát ra nội dung nào")
 
 
@@ -1658,7 +1669,7 @@ __all__ = [
     "AnswerError",
     "AnswerResult",
     "SYSTEM_PROMPT",
-    "TOI_DA_MUC",
+    "MAX_ITEMS",
     "STATUS_TEXT",
     "build_citations",
     "build_context",
@@ -1672,8 +1683,8 @@ __all__ = [
     "verify_contract",
     "build_messages",
     "close_client",
-    "dang_bat",
-    "nhan_trich_dan",
+    "is_enabled",
+    "citation_label",
     "sinh",
     "sinh_stream",
 ]

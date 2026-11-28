@@ -24,7 +24,7 @@ một chỗ có thể nói sai mà không ai kiểm.
 ## Vì sao nhánh này đứng TRƯỚC FAQ cache
 
 Tra theo khoá chính là **chính xác 100%** và rẻ hơn **~2.500 lần**: đo 200 lần lặp,
-PostgreSQL p50 **0,057 ms** so với Elasticsearch p50 **50,996 ms**. Không có lý do gì
+PostgreSQL p50 **0,057 ms** digits với Elasticsearch p50 **50,996 ms**. Không có lý do gì
 để một câu hỏi có mã thủ tục phải đi qua embedding.
 
 ## Tra tên → mã
@@ -110,12 +110,12 @@ class CodeLookup:
 
 def code_candidates(question: str) -> list[str]:
     """Trích các chuỗi số có thể là mã thủ tục, đã chuẩn hoá, giữ thứ tự, bỏ trùng."""
-    ra: list[str] = []
-    for khop in CODE_LIKE.findall(question):
-        so = re.sub(r"\D", "", khop)
-        if so and so not in ra:
-            ra.append(so)
-    return ra
+    result: list[str] = []
+    for match in CODE_LIKE.findall(question):
+        digits = re.sub(r"\D", "", match)
+        if digits and digits not in result:
+            result.append(digits)
+    return result
 
 
 def _query_codes(digits: list[str]) -> list[str]:
@@ -193,7 +193,7 @@ FACT_FIELDS: tuple[tuple[str, str], ...] = (
 #:
 #: Nhờ vậy câu trả lời khác nhau theo từng thủ tục: ``1.115374`` không có mục
 #: ``FEE`` nên sẽ **không** gợi ý hỏi về phí. Không bịa ra khả năng không có.
-GOI_Y_TIEP: tuple[tuple[str, str], ...] = (
+NEXT_QUESTION_HINTS: tuple[tuple[str, str], ...] = (
     ("REQUIRED_DOCUMENTS", "hồ sơ cần chuẩn bị những gì"),
     ("SUBMISSION_METHOD", "nộp hồ sơ ở đâu và bằng cách nào"),
     ("PROCESSING_TIME", "thời hạn giải quyết bao lâu"),
@@ -204,7 +204,7 @@ GOI_Y_TIEP: tuple[tuple[str, str], ...] = (
 )
 
 #: Số gợi ý tối đa — nhiều hơn thì rối, người dân không đọc.
-TOI_DA_GOI_Y = 4
+MAX_SUGGESTIONS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,17 +232,17 @@ class ProcedureFact:
         }
 
 
-def _cap_thuc_hien_text(levels: tuple[str, ...]) -> str:
+def _administrative_level_text(levels: tuple[str, ...]) -> str:
     """``('Cấp tỉnh', 'Cấp xã')`` → ``'cấp tỉnh và cấp xã'`` (viết thường giữa câu)."""
-    sach = [lv.strip().lower() for lv in levels if lv and lv.strip()]
-    if not sach:
+    cleaned_levels = [lv.strip().lower() for lv in levels if lv and lv.strip()]
+    if not cleaned_levels:
         return ""
-    if len(sach) == 1:
-        return sach[0]
-    return ", ".join(sach[:-1]) + " và " + sach[-1]
+    if len(cleaned_levels) == 1:
+        return cleaned_levels[0]
+    return ", ".join(cleaned_levels[:-1]) + " và " + cleaned_levels[-1]
 
 
-def _ten_rut_gon(ten: str, limit: int = 140) -> str:
+def _short_name(name: str, limit: int = 140) -> str:
     """Tên thủ tục rút gọn để đọc được, cắt ở ranh giới từ.
 
     Tên thật rất dài ở nhiều thủ tục — ``1.115362`` dài **569 ký tự** vì cổng liệt kê
@@ -252,14 +252,14 @@ def _ten_rut_gon(ten: str, limit: int = 140) -> str:
     Cắt **chỉ để hiển thị**; tên đầy đủ vẫn được in ở dòng riêng bên dưới khi bị cắt,
     nên không mất thông tin định danh.
     """
-    gon = " ".join(ten.split())
-    if len(gon) <= limit:
-        return gon
-    cat = gon[:limit]
-    vi_tri = cat.rfind(" ")
-    if vi_tri > limit // 2:
-        cat = cat[:vi_tri]
-    return cat.rstrip(",;:.") + "…"
+    compact = " ".join(name.split())
+    if len(compact) <= limit:
+        return compact
+    truncated = compact[:limit]
+    split_index = truncated.rfind(" ")
+    if split_index > limit // 2:
+        truncated = truncated[:split_index]
+    return truncated.rstrip(",;:.") + "…"
 
 
 def render_fact(fact: ProcedureFact) -> str:
@@ -277,41 +277,45 @@ def render_fact(fact: ProcedureFact) -> str:
     Các gợi ý câu hỏi tiếp được chọn theo ``muc_co`` — thủ tục không có mục phí thì
     không gợi ý hỏi về phí.
     """
-    ten_gon = _ten_rut_gon(fact.ten_thu_tuc)
-    dong: list[str] = [f"**{ten_gon}** — mã **{fact.ma_thu_tuc}**", ""]
+    short_name = _short_name(fact.ten_thu_tuc)
+    lines: list[str] = [f"**{short_name}** — mã **{fact.ma_thu_tuc}**", ""]
 
     # Tên bị cắt thì in tên đầy đủ ở dòng riêng — không mất thông tin định danh.
-    if ten_gon != " ".join(fact.ten_thu_tuc.split()):
-        dong.append(f"Tên đầy đủ: {fact.ten_thu_tuc}")
-        dong.append("")
+    if short_name != " ".join(fact.ten_thu_tuc.split()):
+        lines.append(f"Tên đầy đủ: {fact.ten_thu_tuc}")
+        lines.append("")
 
     # Câu về cơ quan + cấp thực hiện (ghép tự nhiên, bỏ phần nào không có dữ liệu).
-    cap = _cap_thuc_hien_text(fact.cap_thuc_hien)
-    cau = ""
+    level_text = _administrative_level_text(fact.cap_thuc_hien)
+    sentence = ""
     if fact.co_quan_ban_hanh:
-        cau = f"Thủ tục này do **{fact.co_quan_ban_hanh}** ban hành"
+        sentence = f"Thủ tục này do **{fact.co_quan_ban_hanh}** ban hành"
         if fact.so_quyet_dinh:
-            cau += f" (Quyết định số **{fact.so_quyet_dinh}**)"
-        if cap:
-            cau += f", và được giải quyết ở {cap}"
-        cau += "."
-    elif cap:
-        cau = f"Thủ tục này được giải quyết ở {cap}."
-    if cau:
-        dong.append(cau)
+            sentence += f" (Quyết định số **{fact.so_quyet_dinh}**)"
+        if level_text:
+            sentence += f", và được giải quyết ở {level_text}"
+        sentence += "."
+    elif level_text:
+        sentence = f"Thủ tục này được giải quyết ở {level_text}."
+    if sentence:
+        lines.append(sentence)
 
     # Gợi ý câu hỏi tiếp — chỉ những mục có thật.
-    goi_y = [mo_ta for muc, mo_ta in GOI_Y_TIEP if muc in fact.muc_co][:TOI_DA_GOI_Y]
-    if goi_y:
-        dong.append("")
-        dong.append("Bạn muốn biết gì tiếp? Tôi có thể cho biết:")
-        dong.extend(f"- {g}" for g in goi_y)
+    suggestions = [
+        description
+        for section_type, description in NEXT_QUESTION_HINTS
+        if section_type in fact.muc_co
+    ][:MAX_SUGGESTIONS]
+    if suggestions:
+        lines.append("")
+        lines.append("Bạn muốn biết gì tiếp? Tôi có thể cho biết:")
+        lines.extend(f"- {g}" for g in suggestions)
 
     if fact.detail_url:
-        dong.append("")
-        dong.append(f"Xem chi tiết tại: {fact.detail_url}")
+        lines.append("")
+        lines.append(f"Xem chi tiết tại: {fact.detail_url}")
 
-    return "\n".join(dong)
+    return "\n".join(lines)
 
 
 def _query_facts(codes: list[str]) -> list[ProcedureFact]:
@@ -325,7 +329,7 @@ def _query_facts(codes: list[str]) -> list[ProcedureFact]:
         ORDER BY procedure_code
         """
     )
-    sql_muc = text(
+    sections_sql = text(
         """
         SELECT procedure_code, array_agg(DISTINCT section_type) AS muc
         FROM procedure_sections
@@ -335,9 +339,9 @@ def _query_facts(codes: list[str]) -> list[ProcedureFact]:
     )
     with engine.connect() as conn:
         rows = conn.execute(sql_fact, {"codes": codes}).mappings().all()
-        muc = {
+        sections_by_code = {
             r["procedure_code"]: tuple(sorted(r["muc"] or ()))
-            for r in conn.execute(sql_muc, {"codes": codes}).mappings().all()
+            for r in conn.execute(sections_sql, {"codes": codes}).mappings().all()
         }
 
     return [
@@ -348,7 +352,7 @@ def _query_facts(codes: list[str]) -> list[ProcedureFact]:
             co_quan_ban_hanh=str(r["issuing_agency"] or ""),
             so_quyet_dinh=str(r["decision_number"] or ""),
             detail_url=str(r["detail_url"] or ""),
-            muc_co=muc.get(r["procedure_code"], ()),
+            muc_co=sections_by_code.get(r["procedure_code"], ()),
         )
         for r in rows
     ]
@@ -388,5 +392,5 @@ def render_answer(facts: list[ProcedureFact]) -> str:
         return ""
     if len(facts) == 1:
         return render_fact(facts[0])
-    dau = f"Tôi tìm thấy {len(facts)} thủ tục theo mã bạn nêu:"
-    return dau + "\n\n" + "\n\n---\n\n".join(render_fact(f) for f in facts)
+    header = f"Tôi tìm thấy {len(facts)} thủ tục theo mã bạn nêu:"
+    return header + "\n\n" + "\n\n---\n\n".join(render_fact(f) for f in facts)

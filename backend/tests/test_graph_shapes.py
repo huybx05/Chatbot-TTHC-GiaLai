@@ -60,7 +60,7 @@ def test_forward_va_aggregate_co_ma_khi_can() -> None:
 def test_chieu_vao_dat_mui_ten_dung_cho() -> None:
     """``(a)<-[e]-(b)`` — mũi tên phải bọc quan hệ, không phải ``(a)-[e]<-(b)``."""
     buoc = Step(rels=("CAN_CU_PHAP_LY",), label="ThuTuc", direction="in")
-    cau = buoc.hop("x", "y", "e2")
+    cau = buoc.merge("x", "y", "e2")
     assert "<-[e2:CAN_CU_PHAP_LY]-" in cau
     assert "]-<-" not in cau
 

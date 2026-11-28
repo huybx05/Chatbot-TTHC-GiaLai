@@ -38,12 +38,12 @@ def _cleanup(*usernames: str) -> None:
 
 @pytest.fixture
 def client() -> TestClient:
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
     with TestClient(app) as test_client:
         yield test_client
-    chat_api._luot_goi.clear()
-    chat_api.xoa_cache()
+    chat_api._rate_limit_memory.clear()
+    chat_api.clear_cache()
 
 
 def _fake_retrieve(monkeypatch: pytest.MonkeyPatch) -> None:

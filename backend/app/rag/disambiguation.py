@@ -1,7 +1,7 @@
 """Giai đoạn 4 — gỡ rối thủ tục bằng **điều kiện áp dụng của mốc thời hạn**.
 
 Với câu hỏi về thời hạn, mỗi thủ tục có thể có nhiều mốc, mỗi mốc gắn một điều kiện
-(``dieu_kien``). Tình huống người dùng nêu thường khớp **đúng một** điều kiện trong số đó.
+(``conditions``). Tình huống người dùng nêu thường khớp **đúng một** điều kiện trong số đó.
 
 Ví dụ:
 
@@ -44,13 +44,13 @@ def _tokens(text: str) -> set[str]:
     return {token for token in re.findall(r"[a-z0-9]+", value) if len(token) >= 2}
 
 
-def case_coverage(text: str, dieu_kien: str) -> float:
+def case_coverage(text: str, conditions: str) -> float:
     """Tỉ lệ token của **tình huống** xuất hiện trong điều kiện áp dụng (không trọng số)."""
     query = _tokens(text)
     if not query:
         return 0.0
-    dieu = _tokens(dieu_kien)
-    return len(query & dieu) / len(query)
+    condition = _tokens(conditions)
+    return len(query & condition) / len(query)
 
 
 def _idf_map(texts: Sequence[str]) -> dict[str, float]:
@@ -63,15 +63,15 @@ def _idf_map(texts: Sequence[str]) -> dict[str, float]:
     return {token: math.log((total + 1) / (count + 1)) + 1.0 for token, count in df.items()}
 
 
-def _weighted_coverage(text: str, dieu_kien: str, idf: dict[str, float]) -> float:
+def _weighted_coverage(text: str, conditions: str, idf: dict[str, float]) -> float:
     """Độ phủ có trọng số IDF: từ chung ("thời gian", "hồ sơ") không quyết định."""
     query = _tokens(text)
     if not query:
         return 0.0
-    dieu = _tokens(dieu_kien)
-    tong = sum(idf.get(token, 1.0) for token in query)
-    trung = sum(idf.get(token, 1.0) for token in query & dieu)
-    return trung / tong if tong else 0.0
+    condition = _tokens(conditions)
+    total = sum(idf.get(token, 1.0) for token in query)
+    matches = sum(idf.get(token, 1.0) for token in query & condition)
+    return matches / total if total else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,27 +110,27 @@ async def rerank(
 
     data = await time_cases.load()
     idf = _idf_map(
-        [str(row.get("dieu_kien") or "") for rows in data.values() for row in rows]
+        [str(row.get("conditions") or "") for rows in data.values() for row in rows]
     )
-    diem: list[Candidate] = []
+    score: list[Candidate] = []
     for code, name, vector in candidates:
         rows = list(data.get(str(code)) or ())
         coverage = max(
             (
-                _weighted_coverage(text, str(row.get("dieu_kien") or ""), idf)
+                _weighted_coverage(text, str(row.get("conditions") or ""), idf)
                 for row in rows
             ),
             default=0.0,
         )
-        diem.append(
+        score.append(
             Candidate(code=str(code), name=str(name), vector=float(vector), coverage=coverage)
         )
-    if not diem:
+    if not score:
         return None
 
-    diem.sort(key=lambda item: item.final, reverse=True)
-    best = diem[0]
-    current = next((item for item in diem if item.code == str(candidates[0][0])), diem[0])
+    score.sort(key=lambda item: item.final, reverse=True)
+    best = score[0]
+    current = next((item for item in score if item.code == str(candidates[0][0])), score[0])
     if best.code == current.code:
         return None
     if best.final - current.final < OVERRIDE_MARGIN:

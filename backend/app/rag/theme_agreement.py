@@ -97,14 +97,14 @@ async def resolve_theme(
     if theme is None or len(theme.members) < 2:
         return None
 
-    rows, error = await sections.theo_khia_canh_checked(list(theme.members), [facet])
+    rows, error = await sections.by_facet_checked(list(theme.members), [facet])
     if error:
         logger.warning("Không so sánh được nhóm %s: %s", theme.theme_id, error)
         return None
 
     values = _group_by_code(rows)
-    co_gia_tri = [values.get(code, "") for code in theme.members]
-    if all(co_gia_tri) and len(set(co_gia_tri)) == 1:
+    has_value = [values.get(code, "") for code in theme.members]
+    if all(has_value) and len(set(has_value)) == 1:
         representative = (
             theme.canonical_code if theme.canonical_code in theme.members else unique[0]
         )

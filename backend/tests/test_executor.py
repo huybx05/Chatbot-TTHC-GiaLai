@@ -201,7 +201,7 @@ def test_unsupported_requests_get_coverage(monkeypatch) -> None:
     assert statuses == {0: "covered", 1: "unsupported"}
 
 
-# ── outcome mapping in node_thuc_thi ───────────────────────────────────────
+# ── outcome mapping in node_execute ───────────────────────────────────────
 
 
 def _patch_execution(monkeypatch, execution: executor.Execution) -> None:
@@ -229,7 +229,7 @@ def test_partial_coverage_answers_and_lists_missing_facets(monkeypatch) -> None:
     monkeypatch.setattr(
         graph, "_plan_from_state", lambda state: _plan_with_tasks()
     )
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "answered"
     assert patch["thieu"] == ["processing_time"]
 
@@ -240,7 +240,7 @@ def test_all_empty_abstains_with_insufficient_evidence(monkeypatch) -> None:
         executor.Execution(coverage=[executor.RequestCoverage(0, "empty", facet="fee")]),
     )
     monkeypatch.setattr(graph, "_plan_from_state", lambda state: _plan_with_tasks())
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "abstained"
     assert patch["refusal"]
 
@@ -261,7 +261,7 @@ def test_empty_known_facet_mentions_procedure_and_facet(monkeypatch) -> None:
         "name": "Thủ tục cấp Giấy xác nhận tình trạng hôn nhân",
     }
 
-    patch = asyncio.run(graph.node_thuc_thi(state))
+    patch = asyncio.run(graph.node_execute(state))
 
     assert patch["outcome"] == "answered"
     assert "1.004873" in patch["answer"]
@@ -275,7 +275,7 @@ def test_all_failed_abstains_with_tool_unavailable(monkeypatch) -> None:
         executor.Execution(coverage=[executor.RequestCoverage(0, "failed", facet="fee")]),
     )
     monkeypatch.setattr(graph, "_plan_from_state", lambda state: _plan_with_tasks())
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "abstained"
     assert "lỗi" in patch["refusal"].lower()
 
@@ -294,7 +294,7 @@ def test_unsupported_operation_abstains(monkeypatch) -> None:
             unsupported=[{"request_index": 0, "reason": "UNSUPPORTED_OPERATION"}]
         ),
     )
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "abstained"
     assert "so sánh" in patch["refusal"].lower() or "xếp hạng" in patch["refusal"].lower()
 
@@ -313,7 +313,7 @@ def test_clarify_reason_leads_to_clarify(monkeypatch) -> None:
             unsupported=[{"request_index": 0, "reason": "AMBIGUOUS_SUBJECT"}]
         ),
     )
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "clarify"
 
 
@@ -372,7 +372,7 @@ def test_graph_clarify_becomes_outcome_clarify(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(graph, "_plan_from_state", lambda state: _plan_with_tasks())
-    patch = asyncio.run(graph.node_thuc_thi(_state()))
+    patch = asyncio.run(graph.node_execute(_state()))
     assert patch["outcome"] == "clarify"
     assert patch["clarify"]["options"][0]["value"] == "A"
 
@@ -385,12 +385,12 @@ def test_router_sends_unsupported_only_plan_to_executor() -> None:
             "unsupported": [{"request_index": 0, "reason": "UNSUPPORTED_CONSTRAINT"}],
         },
     }
-    assert graph.sau_khi_router(state) == graph.THUC_THI
+    assert graph.after_router(state) == graph.EXECUTE_NODE
 
 
 def test_router_keeps_old_branch_when_no_plan() -> None:
     state = {"branch": "hybrid", "plan": {}, "vector_hash": "x"}
-    assert graph.sau_khi_router(state) == "hybrid"
+    assert graph.after_router(state) == "hybrid"
 
 
 def test_executor_passes_intent_to_graph(monkeypatch) -> None:
@@ -441,7 +441,7 @@ def test_section_db_error_is_failed(monkeypatch) -> None:
     async def fake_checked(codes, needs):
         return [], "OperationalError: connection refused"
 
-    monkeypatch.setattr(executor.sections, "theo_khia_canh_checked", fake_checked)
+    monkeypatch.setattr(executor.sections, "by_facet_checked", fake_checked)
     monkeypatch.setattr(executor, "_run_hybrid", lambda task, q, v: _empty())
 
     execution = asyncio.run(

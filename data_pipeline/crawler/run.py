@@ -80,7 +80,7 @@ def safe_path_component(name: str) -> str:
     return cleaned or "KHONG_XAC_DINH"
 
 
-def slug_tieng_viet(name: str) -> str:
+def slugify_vietnamese(name: str) -> str:
     """Đổi tên có dấu thành tiếng Việt không dấu, ngăn bằng gạch dưới.
 
     ``"Đăng ký, quản lý cư trú"`` -> ``"Dang_ky_quan_ly_cu_tru"``
@@ -105,7 +105,7 @@ def output_path(base: Path, entry: CatalogEntry, filename: str) -> Path:
     thư mục an toàn, ví dụ ``Dang_ki_quan_ly_cu_tru``.
     """
     folder = base / safe_path_component(entry.domain_group)
-    folder = folder / slug_tieng_viet(entry.source_field)
+    folder = folder / slugify_vietnamese(entry.source_field)
     folder.mkdir(parents=True, exist_ok=True)
     return folder / filename
 
@@ -384,7 +384,7 @@ def print_summary(rows: list[dict[str, str]], started_at: float) -> None:
     # phần lớn thủ tục trên cổng không công bố mức phí cụ thể.
     priced_count = sum(1 for row in rows if "đồng" in (row.get("fee_note") or "").lower())
     free_count = sum(1 for row in rows if "miễn phí" in (row.get("fee_note") or "").lower())
-    phi_trong = sum(1 for row in rows if not (row.get("fee_note") or "").strip())
+    empty_fee_count = sum(1 for row in rows if not (row.get("fee_note") or "").strip())
 
     elapsed = time.monotonic() - started_at
     logger.info("=" * 62)
@@ -394,7 +394,7 @@ def print_summary(rows: list[dict[str, str]], started_at: float) -> None:
         "Phí: có số tiền %d | miễn phí %d | không công bố %d",
         priced_count,
         free_count,
-        phi_trong,
+        empty_fee_count,
     )
     logger.info("=" * 62)
 

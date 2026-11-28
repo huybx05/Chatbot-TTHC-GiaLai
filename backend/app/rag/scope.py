@@ -19,14 +19,14 @@ import re
 import unicodedata
 
 #: Tỉnh/thành mà hệ thống **có** dữ liệu. Câu hỏi nêu tỉnh khác thì ngoài phạm vi.
-TINH_CUA_HE_THONG = "Gia Lai"
+SYSTEM_PROVINCE = "Gia Lai"
 
 #: Tên các tỉnh/thành còn lại, kèm vài cách gọi thường gặp.
 #:
 #: Đây là dữ liệu đóng (danh sách đơn vị hành chính), không phải danh sách từ khoá để đoán
 #: nghĩa — cùng loại với 33 cơ quan trong từ điển thực thể. Thêm tỉnh mới chỉ là thêm một
-#: chuỗi, không phải sửa luật.
-TINH_KHAC: tuple[str, ...] = (
+#: valueỗi, không phải sửa luật.
+OTHER_PROVINCES: tuple[str, ...] = (
     "An Giang",
     "Bà Rịa - Vũng Tàu",
     "Bà Rịa Vũng Tàu",
@@ -98,25 +98,25 @@ TINH_KHAC: tuple[str, ...] = (
 )
 
 
-def _khong_dau(chu: str) -> str:
+def _without_accents(value: str) -> str:
     """Bỏ dấu tiếng Việt + hạ chữ thường + gộp khoảng trắng.
 
     Cần vì người dùng gõ "dak lak", "Đăk Lăk", "DakLak" — cùng một tỉnh. So khớp trên dạng
     không dấu tránh phải liệt kê mọi cách gõ.
     """
-    khong = unicodedata.normalize("NFD", chu)
-    khong = "".join(k for k in khong if unicodedata.category(k) != "Mn")
-    khong = khong.replace("đ", "d").replace("Đ", "D")
-    return " ".join(khong.lower().split())
+    normalized = unicodedata.normalize("NFD", value)
+    normalized = "".join(k for k in normalized if unicodedata.category(k) != "Mn")
+    normalized = normalized.replace("đ", "d").replace("Đ", "D")
+    return " ".join(normalized.lower().split())
 
 
-def _co_tien_to_dia_danh(truoc: str) -> bool:
+def _has_locality_prefix(prefix: str) -> bool:
     """Có từ chỉ địa danh ngay trước tên tỉnh không.
 
-    Cần vì "Việt Nam định cư" chứa chuỗi "Nam Định" nhưng không phải địa danh.
+    Cần vì "Việt Nam định cư" chứa valueỗi "Nam Định" nhưng không phải địa danh.
     Chỉ nhận tên tỉnh khi đứng đầu câu hoặc sau một từ chỉ vị trí.
     """
-    tokens = truoc.split()
+    tokens = prefix.split()
     if not tokens:
         return True
     return tokens[-1] in {
@@ -138,38 +138,38 @@ def _co_tien_to_dia_danh(truoc: str) -> bool:
     }
 
 
-def tinh_khac(question: str) -> str | None:
+def another_province(question: str) -> str | None:
     """Tỉnh/thành **khác Gia Lai** được nêu trong câu, nếu có.
 
     Trả về tên hiển thị để câu từ chối nói đúng điều người dùng đã hỏi. So khớp theo **ranh
     giới từ** để "Hà Nam" không khớp bừa trong "Hà Nam Định".
 
-    Không chỉ so chuỗi thô: một tên tỉnh chỉ được coi là địa danh khi đứng đầu câu
+    Không chỉ so valueỗi thô: một tên tỉnh chỉ được coi là địa danh khi đứng đầu câu
     hoặc sau từ chỉ vị trí. Nhờ vậy "người Việt Nam định cư..." không bị hiểu nhầm
     thành tỉnh Nam Định.
     """
-    chuan = _khong_dau(question)
-    for ten in sorted(TINH_KHAC, key=len, reverse=True):
-        mau = r"(?<![a-z0-9])" + re.escape(_khong_dau(ten)) + r"(?![a-z0-9])"
-        for match in re.finditer(mau, chuan):
-            if _co_tien_to_dia_danh(chuan[: match.start()]):
-                return ten
+    normalized_text = _without_accents(question)
+    for province in sorted(OTHER_PROVINCES, key=len, reverse=True):
+        pattern = r"(?<![a-z0-9])" + re.escape(_without_accents(province)) + r"(?![a-z0-9])"
+        for match in re.finditer(pattern, normalized_text):
+            if _has_locality_prefix(normalized_text[: match.start()]):
+                return province
     return None
 
 
-def cau_tu_choi_tinh(ten_tinh: str) -> str:
+def province_refusal(province_name: str) -> str:
     """Câu từ chối khi hỏi thủ tục của tỉnh khác.
 
     Không nhắc tới số lượng thủ tục hay quy mô dữ liệu: người dân chỉ cần biết vì sao câu hỏi
     không trả lời được và nên hỏi lại thế nào.
     """
     return (
-        f"Tôi tra cứu thủ tục hành chính của tỉnh {TINH_CUA_HE_THONG}, nên không có dữ liệu "
-        f"của {ten_tinh}. Bạn cho tôi biết tên thủ tục, tôi sẽ kiểm tra giúp."
+        f"Tôi tra cứu thủ tục hành chính của tỉnh {SYSTEM_PROVINCE}, nên không có dữ liệu "
+        f"của {province_name}. Bạn cho tôi biết tên thủ tục, tôi sẽ kiểm tra giúp."
     )
 
 
-def _dinh_dang_ma(digits: str) -> str:
+def _format_code(digits: str) -> str:
     """Trả mã về dạng có dấu chấm như người dùng quen nhìn: ``1999999`` → ``1.999999``."""
     if digits.isdigit():
         if len(digits) == 7:
@@ -179,13 +179,13 @@ def _dinh_dang_ma(digits: str) -> str:
     return digits
 
 
-def cau_tu_choi_ma(asked: list[str]) -> str:
+def code_refusal(asked: list[str]) -> str:
     """Câu từ chối khi mã nêu trong câu **không tồn tại**.
 
     Nói đúng mã người dùng đã gõ để họ đối chiếu ngay, thay vì câu từ chối chung chung.
     """
-    danh_sach = ", ".join(_dinh_dang_ma(ma) for ma in asked) if asked else "này"
+    code_list = ", ".join(_format_code(ma) for ma in asked) if asked else "này"
     return (
-        f"Không có mã thủ tục {danh_sach} trong dữ liệu tra cứu. "
+        f"Không có mã thủ tục {code_list} trong dữ liệu tra cứu. "
         "Bạn kiểm tra lại mã, hoặc cho tôi biết tên thủ tục."
     )

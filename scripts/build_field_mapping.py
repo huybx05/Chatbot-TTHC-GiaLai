@@ -26,28 +26,28 @@ COLS = ["domain_group", "source_field", "canonical_field", "so_tthc", "review_st
 
 # canonical_field cho các lĩnh vực CHƯA có trong mapping cũ. Đây là quyết định nghiệp vụ,
 # không suy ra được từ dữ liệu. 4 TTHC liên thông không lấy được qua API nên phải khai báo.
-CANONICAL_BO_SUNG = {
+CANONICAL_ADDITIONS = {
     "Thu BHXH, BHYT, BHTN, BH tai nạn lao động, BNN": "AN_SINH_XA_HOI",
     "Hộ tịch": "HO_TICH_QUOC_TICH",
     "Văn hóa": "DI_SAN_NGHE_THUAT_VAN_HOA",
 }
 
 # Giá trị kỳ vọng — sai lệch thì script báo để không âm thầm ghi số sai.
-TONG_TTHC_KY_VONG = 1955
+EXPECTED_PROCEDURE_COUNT = 1955
 # 169 cặp (domain_group, source_field) = 168 lĩnh vực nguồn + "An toàn thực phẩm" ở 2 nhóm
 EXPECTED_PAIR_COUNT = 169
-SO_LINH_VUC_KY_VONG = 168
+EXPECTED_FIELD_COUNT = 168
 
 
-def doc_du_lieu() -> tuple[Counter, dict[str, str]]:
+def load_mapping_data() -> tuple[Counter, dict[str, str]]:
     """Đếm (nhóm, lĩnh vực) và giữ ánh xạ canonical đã duyệt."""
-    dem: Counter = Counter()
+    group_counts: Counter = Counter()
     for p in (REPO / "data/json").rglob("*.json"):
         d = json.loads(p.read_text(encoding="utf-8"))
-        nhom = (d.get("domain_group") or "").strip()
-        lv = (d.get("linh_vuc") or "").strip()
-        if nhom and lv:
-            dem[(nhom, lv)] += 1
+        group = (d.get("domain_group") or "").strip()
+        field = (d.get("linh_vuc") or "").strip()
+        if group and field:
+            group_counts[(group, field)] += 1
 
     canonical: dict[str, str] = {}
     if CSV.exists():
@@ -55,50 +55,50 @@ def doc_du_lieu() -> tuple[Counter, dict[str, str]]:
             if r.get("source_field") and r.get("canonical_field"):
                 canonical.setdefault(r["source_field"].strip(), r["canonical_field"].strip())
 
-    for lv, c in CANONICAL_BO_SUNG.items():
-        canonical.setdefault(lv, c)
+    for field, c in CANONICAL_ADDITIONS.items():
+        canonical.setdefault(field, c)
 
-    return dem, canonical
+    return group_counts, canonical
 
 
 def main() -> int:
-    dem, canonical = doc_du_lieu()
+    group_counts, canonical = load_mapping_data()
 
-    thieu_canonical = sorted({lv for _nhom, lv in dem} - set(canonical))
-    if thieu_canonical:
+    missing_canonical = sorted({field for _group, field in group_counts} - set(canonical))
+    if missing_canonical:
         print("❌ Lĩnh vực chưa có canonical_field:")
-        for lv in thieu_canonical:
-            print(f"   - {lv!r}")
+        for field in missing_canonical:
+            print(f"   - {field!r}")
         return 1
 
     records = []
-    for (nhom, lv), so in sorted(dem.items()):
+    for (group, field), count in sorted(group_counts.items()):
         records.append(
             {
-                "domain_group": nhom,
-                "source_field": lv,
-                "canonical_field": canonical[lv],
-                "so_tthc": so,
+                "domain_group": group,
+                "source_field": field,
+                "canonical_field": canonical[field],
+                "so_tthc": count,
                 "review_status": "",
             }
         )
 
-    tong = sum(r["so_tthc"] for r in records)
+    total = sum(r["so_tthc"] for r in records)
     pair_count = len(records)
-    so_lv = len({r["source_field"] for r in records})
-    so_canonical = len({r["canonical_field"] for r in records})
+    field_count = len({r["source_field"] for r in records})
+    canonical_count = len({r["canonical_field"] for r in records})
     print(f"dòng              : {pair_count}")
     print(f"domain_group      : {len({r['domain_group'] for r in records})}")
-    print(f"source_field      : {so_lv}")
-    print(f"canonical_field   : {so_canonical}")
-    print(f"tổng TTHC         : {tong}")
+    print(f"source_field      : {field_count}")
+    print(f"canonical_field   : {canonical_count}")
+    print(f"tổng TTHC         : {total}")
 
-    if tong != TONG_TTHC_KY_VONG:
-        print(f"  ⚠️  Tổng TTHC lệch (kỳ vọng {TONG_TTHC_KY_VONG})")
+    if total != EXPECTED_PROCEDURE_COUNT:
+        print(f"  ⚠️  Tổng TTHC lệch (kỳ vọng {EXPECTED_PROCEDURE_COUNT})")
     if pair_count != EXPECTED_PAIR_COUNT:
         print(f"  ⚠️  Số cặp lệch (kỳ vọng {EXPECTED_PAIR_COUNT})")
-    if so_lv != SO_LINH_VUC_KY_VONG:
-        print(f"  ⚠️  Số lĩnh vực lệch (kỳ vọng {SO_LINH_VUC_KY_VONG})")
+    if field_count != EXPECTED_FIELD_COUNT:
+        print(f"  ⚠️  Số lĩnh vực lệch (kỳ vọng {EXPECTED_FIELD_COUNT})")
 
     # --- CSV ---
     with CSV.open("w", encoding="utf-8-sig", newline="") as h:
@@ -112,13 +112,13 @@ def main() -> int:
     ws = wb.active
     ws.title = "field_mapping"
     hf, hfill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2F5496")
-    for i, ten in enumerate(COLS, 1):
-        o = ws.cell(row=1, column=i, value=ten)
+    for i, column_name in enumerate(COLS, 1):
+        o = ws.cell(row=1, column=i, value=column_name)
         o.font, o.fill = hf, hfill
         o.alignment = Alignment(horizontal="center", vertical="center")
     for r_i, rec in enumerate(records, 2):
-        for c_i, ten in enumerate(COLS, 1):
-            ws.cell(row=r_i, column=c_i, value=rec[ten])
+        for c_i, column_name in enumerate(COLS, 1):
+            ws.cell(row=r_i, column=c_i, value=rec[column_name])
     for c_i, wd in enumerate([32, 46, 32, 10, 14], 1):
         ws.column_dimensions[get_column_letter(c_i)].width = wd
     ws.freeze_panes = "A2"
@@ -127,18 +127,18 @@ def main() -> int:
     print(f"Đã ghi {XLSX.relative_to(REPO)}")
 
     # --- Xuất bảng markdown A.2 ---
-    dong = [
+    lines = [
         "| # | Mã Thư mục (`Domain_Group`) | Lĩnh vực Nguồn (`source_field`) "
         "| Canonical Field | Số TTHC |",
         "|:---:|---|---|---|:---:|",
     ]
     for r in records:
-        so_hieu = r["domain_group"].split(".")[0].lstrip("0")
-        dong.append(
-            f"| {so_hieu} | `{r['domain_group']}` | {r['source_field']} "
+        domain_index = r["domain_group"].split(".")[0].lstrip("0")
+        lines.append(
+            f"| {domain_index} | `{r['domain_group']}` | {r['source_field']} "
             f"| `{r['canonical_field']}` | {r['so_tthc']} |"
         )
-    (REPO / ".tmp_a2_only.md").write_text("\n".join(dong) + "\n", encoding="utf-8")
+    (REPO / ".tmp_a2_only.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Đã ghi .tmp_a2_only.md ({len(records)} dòng)")
 
     return 0

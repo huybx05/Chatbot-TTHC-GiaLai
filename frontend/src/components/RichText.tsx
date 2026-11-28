@@ -17,7 +17,7 @@ export function RichText({
   className?: string;
   fileMap?: Record<string, ProcedureDocument>;
 }) {
-  return <div className={className}>{dinh_dang(text, fileMap)}</div>;
+  return <div className={className}>{formatRichText(text, fileMap)}</div>;
 }
 
 function FileChip({
@@ -48,11 +48,11 @@ function FileChip({
 }
 
 function render_inline(
-  chu: string,
+  lineText: string,
   fileMap?: Record<string, ProcedureDocument>,
   keyPrefix = "",
 ): ReactNode[] {
-  const parts = chu.split(
+  const parts = lineText.split(
     /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)]+\)|\{\{file:[^}]+\}\})/g,
   );
   return parts
@@ -87,7 +87,7 @@ function render_inline(
 }
 
 function render_text(
-  chu: string,
+  lineText: string,
   fileMap?: Record<string, ProcedureDocument>,
 ): ReactNode {
   // Một dòng có thể chứa NHIỀU cụm "File mẫu: {{file:id}} — tên file".
@@ -98,9 +98,9 @@ function render_text(
   let match: RegExpExecArray | null;
   let index = 0;
 
-  while ((match = attachment.exec(chu)) !== null) {
+  while ((match = attachment.exec(lineText)) !== null) {
     if (match.index > cursor) {
-      nodes.push(...render_inline(chu.slice(cursor, match.index), fileMap, `before-${index}`));
+      nodes.push(...render_inline(lineText.slice(cursor, match.index), fileMap, `before-${index}`));
     }
 
     const fileId = match[1];
@@ -118,47 +118,47 @@ function render_text(
     index += 1;
   }
 
-  if (cursor < chu.length) {
-    nodes.push(...render_inline(chu.slice(cursor), fileMap, "tail"));
+  if (cursor < lineText.length) {
+    nodes.push(...render_inline(lineText.slice(cursor), fileMap, "tail"));
   }
 
-  return nodes.length ? nodes : chu;
+  return nodes.length ? nodes : lineText;
 }
 
-function dinh_dang(
-  van_ban: string,
+function formatRichText(
+  text: string,
   fileMap?: Record<string, ProcedureDocument>,
 ): ReactNode {
-  const dong = van_ban.split("\n");
-  const khoi: ReactNode[] = [];
-  let gach_dau_dong: string[] = [];
+  const lines = text.split("\n");
+  const blocks: ReactNode[] = [];
+  let listItems: string[] = [];
 
-  const xong_danh_sach = () => {
-    if (!gach_dau_dong.length) return;
-    khoi.push(
-      <ul key={`ds-${khoi.length}`} className="my-1 list-disc space-y-1 pl-5">
-        {gach_dau_dong.map((muc, i) => (
-          <li key={i}>{render_text(muc, fileMap)}</li>
+  const flushList = () => {
+    if (!listItems.length) return;
+    blocks.push(
+      <ul key={`ds-${blocks.length}`} className="my-1 list-disc space-y-1 pl-5">
+        {listItems.map((item, i) => (
+          <li key={i}>{render_text(item, fileMap)}</li>
         ))}
       </ul>,
     );
-    gach_dau_dong = [];
+    listItems = [];
   };
 
-  for (const mot of dong) {
-    const chu = mot.trimEnd();
-    if (/^\s*[-•*]\s+/.test(chu)) {
-      gach_dau_dong.push(chu.replace(/^\s*[-•*]\s+/, ""));
+  for (const line of lines) {
+    const lineText = line.trimEnd();
+    if (/^\s*[-•*]\s+/.test(lineText)) {
+      listItems.push(lineText.replace(/^\s*[-•*]\s+/, ""));
       continue;
     }
-    xong_danh_sach();
-    if (!chu.trim()) continue;
-    khoi.push(
-      <p key={`p-${khoi.length}`} className="my-1">
-        {render_text(chu, fileMap)}
+    flushList();
+    if (!lineText.trim()) continue;
+    blocks.push(
+      <p key={`p-${blocks.length}`} className="my-1">
+        {render_text(lineText, fileMap)}
       </p>,
     );
   }
-  xong_danh_sach();
-  return khoi;
+  flushList();
+  return blocks;
 }

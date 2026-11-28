@@ -131,11 +131,11 @@ class EvidenceItem(TypedDict, total=False):
 # ══════════════════════════════════════════════════════════════════════════
 
 
-def _items(kind: EvidenceKind, nhan: list[EvidenceItem]) -> list[EvidenceItem]:
+def _items(kind: EvidenceKind, labels: list[EvidenceItem]) -> list[EvidenceItem]:
     """Gắn ``kind`` cho mọi mục rồi trả lại — tránh lặp ở cả bốn bộ chuyển."""
-    for muc in nhan:
-        muc["kind"] = kind.value
-    return nhan
+    for item in labels:
+        item["kind"] = kind.value
+    return labels
 
 
 def from_field_procedures(rows: Sequence[Any]) -> list[EvidenceItem]:
@@ -217,7 +217,7 @@ def from_agencies(
     return _items(EvidenceKind.FACT, ra)
 
 
-def _content_tu_cot(
+def _content_from_row(
     row: dict[str, str],
     columns: Sequence[tuple[str, str, bool]],
     *,
@@ -228,15 +228,15 @@ def _content_tu_cot(
     Không dùng tên khoá thô: bằng chứng là thứ mô hình sẽ đọc, để ``vai_tro`` trong đó là
     mời mô hình viết ra ``vai_tro`` trong câu trả lời.
     """
-    nhan = {khoa: nhan_cot for khoa, nhan_cot, _tach in columns}
-    phan = [
-        f"{nhan.get(khoa, khoa)}: {gia_tri}"
-        for khoa, gia_tri in row.items()
-        if gia_tri and khoa != "detail_url"
+    labels = {key: column_label for key, column_label, _split in columns}
+    parts = [
+        f"{labels.get(key, key)}: {value}"
+        for key, value in row.items()
+        if value and key != "detail_url"
     ]
     if include_detail_url and row.get("detail_url"):
-        phan.append(f"Xem chi tiết: {row['detail_url']}")
-    return " · ".join(phan)
+        parts.append(f"Xem chi tiết: {row['detail_url']}")
+    return " · ".join(parts)
 
 
 def from_fact(fact: ProcedureFact) -> list[EvidenceItem]:
@@ -246,7 +246,7 @@ def from_fact(fact: ProcedureFact) -> list[EvidenceItem]:
     nêu mã mà không nêu tên thì người đọc không đối chiếu được, nêu tên mà không có đường
     dẫn thì không kiểm chứng được.
     """
-    dong = [
+    lines = [
         f"Mã thủ tục: {fact.ma_thu_tuc}",
         f"Tên thủ tục: {fact.ten_thu_tuc}",
         f"Cấp thực hiện: {', '.join(fact.cap_thuc_hien)}" if fact.cap_thuc_hien else "",
@@ -266,7 +266,7 @@ def from_fact(fact: ProcedureFact) -> list[EvidenceItem]:
                 detail_url=fact.detail_url,
                 section_type="METADATA",
                 title=fact.ten_thu_tuc,
-                content="\n".join(d for d in dong if d),
+                content="\n".join(d for d in lines if d),
                 score=0.0,
                 source=Branch.FACT_LOOKUP.value,
                 by_keyword=False,
@@ -348,7 +348,7 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
     subject = str(getattr(evidence, "subject", "") or "")
 
     if evidence.parts:
-        for chi_so, part in enumerate(evidence.parts, start=1):
+        for index, part in enumerate(evidence.parts, start=1):
             for row in part.rows:
                 identity = _graph_identity(row, subject=subject, evidence=evidence)
                 ra.append(
@@ -361,7 +361,7 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                         ),
                         section_type=part.intent,
                         title=part.title,
-                        content=_content_tu_cot(
+                        content=_content_from_row(
                             row,
                             part.columns,
                             include_detail_url=part.intent.startswith("PROCEDURES_BY_"),
@@ -371,7 +371,7 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                         by_keyword=False,
                         by_vector=False,
                         provenance=Provenance.NEO4J.value,
-                        part_index=chi_so,
+                        part_index=index,
                         part_title=part.title,
                         result_kind=ResultKind.VERIFIED.value,
                         verified=True,
@@ -396,7 +396,7 @@ def from_graph(evidence: GraphEvidence) -> list[EvidenceItem]:
                 ),
                 section_type=evidence.template or evidence.intent,
                 title=evidence.title,
-                content=_content_tu_cot(
+                content=_content_from_row(
                     row,
                     evidence.columns,
                     include_detail_url=evidence.template.startswith("PROCEDURES_BY_"),
@@ -472,8 +472,8 @@ def from_sections(rows: Sequence[dict[str, Any]]) -> list[EvidenceItem]:
     """
     ra: list[EvidenceItem] = []
     for r in rows:
-        noi_dung = " ".join(str(r.get("content") or "").split())
-        if not noi_dung:
+        content = " ".join(str(r.get("content") or "").split())
+        if not content:
             continue
         ra.append(
             EvidenceItem(
@@ -483,7 +483,7 @@ def from_sections(rows: Sequence[dict[str, Any]]) -> list[EvidenceItem]:
                 detail_url=str(r.get("detail_url") or ""),
                 section_type=str(r.get("section_type") or ""),
                 title=str(r.get("title") or ""),
-                content=noi_dung,
+                content=content,
                 score=0.0,
                 source=Branch.HYBRID.value,
                 by_keyword=False,

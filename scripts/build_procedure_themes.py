@@ -56,7 +56,7 @@ CREATE INDEX IF NOT EXISTS idx_procedures_theme ON procedures(theme_id);
 """
 
 
-def doc_procedures() -> list[tuple[str, str]]:
+def load_procedures() -> list[tuple[str, str]]:
     with engine.connect() as conn:
         return [
             (str(row[0]), str(row[1]))
@@ -69,14 +69,14 @@ def doc_procedures() -> list[tuple[str, str]]:
         ]
 
 
-def ghi_csv(danh_sach: list[themes.Theme], out: Path, ten: dict[str, str]) -> None:
+def write_csv(theme_list: list[themes.Theme], out: Path, name_by_code: dict[str, str]) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(
             ["theme_id", "label", "canonical_code", "member_count", "member_codes", "member_names"]
         )
-        for theme in danh_sach:
+        for theme in theme_list:
             writer.writerow(
                 [
                     theme.theme_id,
@@ -84,18 +84,18 @@ def ghi_csv(danh_sach: list[themes.Theme], out: Path, ten: dict[str, str]) -> No
                     theme.canonical_code,
                     len(theme.members),
                     ";".join(theme.members),
-                    ";".join(ten.get(code, code) for code in theme.members),
+                    ";".join(name_by_code.get(code, code) for code in theme.members),
                 ]
             )
 
 
-def ap_dung(danh_sach: list[themes.Theme]) -> None:
+def apply_themes(theme_list: list[themes.Theme]) -> None:
     with engine.begin() as conn:
-        for cau in [c.strip() for c in DDL.split(";") if c.strip()]:
-            conn.execute(text(cau))
+        for statement in [c.strip() for c in DDL.split(";") if c.strip()]:
+            conn.execute(text(statement))
         conn.execute(text("UPDATE procedures SET theme_id = NULL"))
         conn.execute(text("DELETE FROM procedure_themes"))
-        for theme in danh_sach:
+        for theme in theme_list:
             conn.execute(
                 text(
                     "INSERT INTO procedure_themes(theme_id, label, canonical_code) "
@@ -123,23 +123,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply and args.dry_run:
         parser.error("chọn một trong --dry-run hoặc --apply")
 
-    rows = doc_procedures()
+    rows = load_procedures()
     groups = themes.group_procedures(rows)
-    danh_sach = themes.to_themes(groups, CANONICAL_OVERRIDES)
+    theme_list = themes.to_themes(groups, CANONICAL_OVERRIDES)
 
     print(f"Thủ tục trong DB: {len(rows)}")
-    print(f"Nhóm (>=2 thành viên): {len(danh_sach)}")
-    for theme in danh_sach:
+    print(f"Nhóm (>=2 thành viên): {len(theme_list)}")
+    for theme in theme_list:
         print(f"  {theme.theme_id:28} | {len(theme.members):2} | {theme.label}")
         print(f"    mã: {', '.join(theme.members)}")
         if theme.canonical_code:
             print(f"    đại diện: {theme.canonical_code}")
 
-    ghi_csv(danh_sach, args.out, dict(rows))
+    write_csv(theme_list, args.out, dict(rows))
     print(f"CSV: {args.out}")
 
     if args.apply:
-        ap_dung(danh_sach)
+        apply_themes(theme_list)
         themes.clear_cache()
         print("Đã ghi bảng procedure_themes và cập nhật procedures.theme_id.")
     else:

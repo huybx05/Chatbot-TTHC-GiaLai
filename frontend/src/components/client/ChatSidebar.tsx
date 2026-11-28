@@ -56,7 +56,7 @@ export default function ChatSidebar({
 
       <aside
         className={[
-          "fixed left-0 top-0 z-50 flex h-full w-[260px] flex-col justify-between overflow-y-auto border-r border-border-color bg-sidebar-bg p-4 shadow-[1px_0_6px_rgba(0,0,0,0.02)] transition-transform duration-200 md:overflow-visible",
+          "fixed left-0 top-0 z-50 flex h-[100dvh] w-[85vw] max-w-[300px] flex-col justify-between overflow-y-auto border-r border-border-color bg-sidebar-bg p-3 shadow-[1px_0_6px_rgba(0,0,0,0.02)] transition-transform duration-200 sm:p-4 md:overflow-visible md:w-[260px] md:max-w-none",
           mobileOpen ? "translate-x-0" : "-translate-x-full",
           collapsed ? "md:-translate-x-full" : "md:translate-x-0",
         ].join(" ")}

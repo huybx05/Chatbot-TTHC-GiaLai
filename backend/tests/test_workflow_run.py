@@ -229,19 +229,19 @@ def test_loi_khong_lam_sap_loi_vao(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── Bản đọc được ────────────────────────────────────────────────────────
 
 
-def test_tom_tat_noi_ro_chua_sinh_duoc_cau_tra_loi(do_thi_gia: _DoThiGia) -> None:
+def test_summarize_noi_ro_chua_sinh_duoc_cau_tra_loi(do_thi_gia: _DoThiGia) -> None:
     """Chưa sinh được câu trả lời thì phải nói rõ, không im lặng.
 
     Bài kiểm chạy với ``ANSWER_USE_LLM=0`` (xem ``conftest.py``), nên đây đúng là đường
     "không bật mô hình sinh" — đường mà giao diện cũng gặp khi thiếu cấu hình.
     """
-    ban = run.tom_tat(_chay(run.ask("Thủ tục 1.001699 do cơ quan nào ban hành?")))
+    ban = run.summarize(_chay(run.ask("Thủ tục 1.001699 do cơ quan nào ban hành?")))
     assert "phần trên là bằng chứng" in ban.lower()
     assert "Neo4j" in ban, "phải hiện tên nguồn, không hiện mã `graph`"
     assert "Bộ Y tế" in ban, "phải hiện nội dung bằng chứng"
 
 
-def test_tom_tat_in_cau_tra_loi_khi_co(do_thi_gia: _DoThiGia) -> None:
+def test_summarize_in_cau_tra_loi_khi_co(do_thi_gia: _DoThiGia) -> None:
     """Có câu trả lời thì bản in đặt nó **trước** bằng chứng — người đọc cần câu trả lời trước."""
     do_thi_gia.ghi_de = {
         **do_thi_gia.ghi_de,
@@ -255,13 +255,13 @@ def test_tom_tat_in_cau_tra_loi_khi_co(do_thi_gia: _DoThiGia) -> None:
             }
         ],
     }
-    ban = run.tom_tat(_chay(run.ask("Thủ tục 1.001699 do cơ quan nào ban hành?")))
+    ban = run.summarize(_chay(run.ask("Thủ tục 1.001699 do cơ quan nào ban hành?")))
     assert "Trả lời:" in ban
     assert "Bộ Y tế ban hành [1]" in ban
     assert ban.index("Trả lời:") < ban.index("Bằng chứng ("), "câu trả lời phải đứng trước ngữ cảnh"
 
 
-def test_tom_tat_hien_cau_hoi_lai(do_thi_gia: _DoThiGia) -> None:
+def test_summarize_hien_cau_hoi_lai(do_thi_gia: _DoThiGia) -> None:
     do_thi_gia.ghi_de = {
         "branch": "",
         "branch_signal": "clarify",
@@ -272,14 +272,14 @@ def test_tom_tat_hien_cau_hoi_lai(do_thi_gia: _DoThiGia) -> None:
             "options": [{"value": "1.001699", "label": "Cấp Giấy xác nhận khuyết tật"}],
         },
     }
-    ban = run.tom_tat(_chay(run.ask("đổi sổ đỏ bị rách")))
+    ban = run.summarize(_chay(run.ask("đổi sổ đỏ bị rách")))
     assert "Bạn muốn hỏi thủ tục nào?" in ban
     assert "Cấp Giấy xác nhận khuyết tật" in ban
 
 
-def test_tom_tat_cau_rong(do_thi_gia: _DoThiGia) -> None:
+def test_summarize_cau_rong(do_thi_gia: _DoThiGia) -> None:
     do_thi_gia.ghi_de = {"evidence": [], "outcome": "abstained"}
-    ban = run.tom_tat(_chay(run.ask("cách nấu phở bò")))
+    ban = run.summarize(_chay(run.ask("cách nấu phở bò")))
     assert "không có bằng chứng nào" in ban
 
 

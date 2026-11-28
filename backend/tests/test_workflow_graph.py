@@ -34,12 +34,12 @@ def _chay(cau: str, *, state=None) -> dict:
 def test_do_thi_co_du_cac_buoc() -> None:
     ten = set(graph.WORKFLOW.get_graph().nodes)
     for buoc in (
-        graph.NEO,
-        graph.DINH_DANH,
+        graph.ANCHOR_NODE,
+        graph.RESOLVE_NODE,
         graph.ROUTER,
-        graph.HOI_LAI,
-        graph.KET_THUC,
-        *[b.value for b in graph.CAC_NHANH],
+        graph.CLARIFY_NODE,
+        graph.FINISH_NODE,
+        *[b.value for b in graph.BRANCHES],
     ):
         assert buoc in ten, f"thiếu bước {buoc}"
 
@@ -89,10 +89,10 @@ def test_khong_buoc_nao_mo_coi() -> None:
 def test_moi_buoc_deu_toi_duoc_buoc_ket_thuc() -> None:
     """Mọi đường đi phải kết thúc ở ``ket_thuc`` — không có nhánh nào thoát ra ngoài."""
     canh = _canh()
-    toi_ket_thuc = {dau for dau, cuoi in canh if cuoi == graph.KET_THUC}
-    for nhanh in graph.CAC_NHANH:
+    toi_ket_thuc = {dau for dau, cuoi in canh if cuoi == graph.FINISH_NODE}
+    for nhanh in graph.BRANCHES:
         assert nhanh.value in toi_ket_thuc, f"nhánh {nhanh.value} không tới bước kết thúc"
-    assert graph.HOI_LAI in toi_ket_thuc
+    assert graph.CLARIFY_NODE in toi_ket_thuc
 
 
 # ── Ba đường rẽ đặc biệt ────────────────────────────────────────────────
@@ -281,10 +281,10 @@ def test_nhanh_tim_kiem_lai(monkeypatch: pytest.MonkeyPatch, gia_neo) -> None:
     ],
 )
 def test_bang_doi_tin_hieu_thanh_ket_cuc(tin_hieu: str, mong_doi: Outcome) -> None:
-    assert graph.KET_CUC[graph.BranchSignal(tin_hieu)] == mong_doi
+    assert graph.OUTCOME_BY_SIGNAL[graph.BranchSignal(tin_hieu)] == mong_doi
 
 
 def test_ket_cuc_khong_bao_gio_mac_dinh_la_da_tra_loi() -> None:
     """Bước kết thúc phải đổi được tín hiệu lạ về lỗi, không về "đã trả lời"."""
-    assert graph.KET_CUC[graph.BranchSignal.ERROR] == Outcome.ERROR
-    assert Outcome.ABSTAINED in graph.KET_CUC.values()
+    assert graph.OUTCOME_BY_SIGNAL[graph.BranchSignal.ERROR] == Outcome.ERROR
+    assert Outcome.ABSTAINED in graph.OUTCOME_BY_SIGNAL.values()

@@ -25,7 +25,7 @@ def test_phat_stream_ghi_lai_generate_ms(monkeypatch: pytest.MonkeyPatch) -> Non
     }
 
     async def collect() -> None:
-        async for _ in chat_api._phat_stream("câu hỏi", ket_qua):
+        async for _ in chat_api._stream_response("câu hỏi", ket_qua):
             pass
 
     asyncio.run(collect())

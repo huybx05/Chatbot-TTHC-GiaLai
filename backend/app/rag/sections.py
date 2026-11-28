@@ -6,7 +6,7 @@ nhánh đã chạy chỉ lấy về **một** mẩu. Đo được: câu hỏi ba
 345 ký tự trong PostgreSQL.
 
 Cách làm ở đây **không** phải thêm luật đoán câu hỏi: router đã tách câu hỏi thành các khía
-cạnh thuộc chín giá trị đóng (:data:`~backend.app.workflow.state.NEED_HOP_LE`); module này ánh
+cạnh thuộc chín giá trị đóng (:data:`~backend.app.workflow.state.VALID_NEEDS`); module này ánh
 xạ thẳng giá trị đó sang ``section_type`` trong bảng và đọc đúng dòng cần.
 """
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 #: Bảng này là chỗ duy nhất biết "hai bên gọi cùng một thứ bằng hai tên". Nó không đoán câu
 #: hỏi — nó chỉ nối từ vựng của mô hình với từ vựng của dữ liệu. Dữ liệu có tên mới thì thêm
 #: một dòng, không phải sửa luật nào.
-KHIA_CANH_SANG_SECTION: dict[str, tuple[str, ...]] = {
+FACET_TO_SECTION: dict[str, tuple[str, ...]] = {
     "notes": ("REQUIRED_DOCUMENTS",),
     "required_documents": ("REQUIRED_DOCUMENTS",),
     "steps": ("STEPS",),
@@ -44,14 +44,14 @@ KHIA_CANH_SANG_SECTION: dict[str, tuple[str, ...]] = {
 
 #: Chiều ngược: ``section_type`` (chuẩn hoá) → khía cạnh. Dùng để biết bằng chứng đang có đã
 #: phủ khía cạnh nào, nhờ vậy không truy xuất lại thứ đã có.
-SECTION_SANG_KHIA_CANH: dict[str, str] = {
-    gia_tri: khia_canh
-    for khia_canh, cac_gia_tri in KHIA_CANH_SANG_SECTION.items()
-    for gia_tri in cac_gia_tri
+SECTION_TO_FACET: dict[str, str] = {
+    section_type: facet
+    for facet, section_types in FACET_TO_SECTION.items()
+    for section_type in section_types
 }
 
 #: Dạng viết hoa/không dấu mà dữ liệu cũ dùng (``phi`` thay cho ``FEE``).
-SECTION_BI_DANH: dict[str, str] = {
+SECTION_ALIASES: dict[str, str] = {
     "FEE": "FEE",
     "PHI": "FEE",
     "STEPS": "STEPS",
@@ -73,17 +73,17 @@ SECTION_BI_DANH: dict[str, str] = {
 }
 
 
-def khia_canh_cua(section_type: str) -> str | None:
+def facet_of(section_type: str) -> str | None:
     """``section_type`` thô của một mục bằng chứng ứng với khía cạnh nào.
 
     Dùng để tính **độ phủ**: khía cạnh nào đã có mục thì không truy xuất lại.
     """
-    khoa = " ".join(str(section_type or "").split()).upper().replace(" ", "_")
-    chuan = SECTION_BI_DANH.get(khoa, khoa)
-    return SECTION_SANG_KHIA_CANH.get(chuan)
+    key = " ".join(str(section_type or "").split()).upper().replace(" ", "_")
+    canonical = SECTION_ALIASES.get(key, key)
+    return SECTION_TO_FACET.get(canonical)
 
 
-def _doc(codes: list[str], sections: list[str]) -> list[dict[str, Any]]:
+def _read(codes: list[str], sections: list[str]) -> list[dict[str, Any]]:
     """Đọc các dòng cần dùng. Chạy trong thread vì ``engine`` là đồng bộ."""
     if not codes or not sections:
         return []
@@ -104,37 +104,37 @@ def _doc(codes: list[str], sections: list[str]) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-async def theo_khia_canh(codes: list[str], needs: list[str]) -> list[dict[str, Any]]:
+async def by_facet(codes: list[str], needs: list[str]) -> list[dict[str, Any]]:
     """Trả các mục của ``codes`` ứng với ``needs``.
 
     Không bao giờ ném lỗi: đây là bước **bổ sung**, DB lỗi thì lượt chạy vẫn đi tiếp với bằng
     chứng đã có — thiếu một mục còn hơn hỏng cả câu trả lời.
     """
-    sections = [s for need in needs for s in KHIA_CANH_SANG_SECTION.get(need, ())]
+    sections = [s for need in needs for s in FACET_TO_SECTION.get(need, ())]
     if not sections:
         return []
 
     try:
-        return await asyncio.to_thread(_doc, list(codes), list(dict.fromkeys(sections)))
+        return await asyncio.to_thread(_read, list(codes), list(dict.fromkeys(sections)))
     except Exception as exc:  # noqa: BLE001 — bước bổ sung không được làm hỏng lượt
         logger.warning("Không đọc được mục nội dung theo khía cạnh: %s", str(exc)[:160])
         return []
 
 
-async def theo_khia_canh_checked(
+async def by_facet_checked(
     codes: list[str], needs: list[str]
 ) -> tuple[list[dict[str, Any]], str]:
-    """Như :func:`theo_khia_canh` nhưng **trả lỗi có cấu trúc** thay vì nuốt.
+    """Như :func:`by_facet` nhưng **trả lỗi có cấu trúc** thay vì nuốt.
 
     Executor cần phân biệt "không có mục" với "PostgreSQL lỗi": cái đầu là ``empty``
     (dữ liệu không ghi nhận), cái sau là ``failed`` (hạ tầng lỗi). Trả ``(rows, error)``;
     ``error == ""`` nghĩa là truy vấn chạy được.
     """
-    sections = [s for need in needs for s in KHIA_CANH_SANG_SECTION.get(need, ())]
+    sections = [s for need in needs for s in FACET_TO_SECTION.get(need, ())]
     if not sections:
         return [], ""
     try:
-        rows = await asyncio.to_thread(_doc, list(codes), list(dict.fromkeys(sections)))
+        rows = await asyncio.to_thread(_read, list(codes), list(dict.fromkeys(sections)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Đọc mục nội dung lỗi: %s", exc)
         return [], f"{type(exc).__name__}: {str(exc)[:120]}"
@@ -142,10 +142,10 @@ async def theo_khia_canh_checked(
 
 
 __all__ = [
-    "KHIA_CANH_SANG_SECTION",
-    "SECTION_BI_DANH",
-    "SECTION_SANG_KHIA_CANH",
-    "khia_canh_cua",
-    "theo_khia_canh_checked",
-    "theo_khia_canh",
+    "FACET_TO_SECTION",
+    "SECTION_ALIASES",
+    "SECTION_TO_FACET",
+    "facet_of",
+    "by_facet_checked",
+    "by_facet",
 ]

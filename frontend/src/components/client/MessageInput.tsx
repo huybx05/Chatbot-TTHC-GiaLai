@@ -48,7 +48,7 @@ export default function MessageInput({
   };
 
   return (
-    <div className="flex items-center gap-3 rounded-[14px] border border-border-strong bg-card-surface p-2.5 pl-4 shadow-[0_2px_12px_rgba(46,46,46,0.04)] transition-colors focus-within:border-primary">
+    <div className="flex items-center gap-2 rounded-[14px] border border-border-strong bg-card-surface p-2 pl-3 shadow-[0_2px_12px_rgba(46,46,46,0.04)] transition-colors focus-within:border-primary sm:gap-3 sm:p-2.5 sm:pl-4">
       <textarea
         ref={textareaRef}
         autoFocus

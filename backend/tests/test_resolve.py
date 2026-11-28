@@ -240,7 +240,7 @@ def test_loi_tung_buoc_khong_lam_sap(monkeypatch: pytest.MonkeyPatch) -> None:
 
     kq = _chay(resolve.resolve("câu hỏi bất kỳ"))
     assert kq.ma == ""
-    assert kq.co_dinh_danh is False
+    assert kq.has_resolution is False
     assert any("định danh mã lỗi" in ghi_chu for ghi_chu in kq.notes)
 
 

@@ -8,8 +8,8 @@ export function askChat(payload: ChatRequest): Promise<ChatResponse> {
   return request<ChatResponse>("/chat", { method: "POST", body: payload, timeoutMs: 90_000 });
 }
 
-/** Kết quả của một lượt stream — đủ để dựng lại đúng khung chat như đường không stream. */
-export interface StreamKetQua {
+/** Kết quả của một lượt stream — đủ để dựng lại đúng frame chat như đường không stream. */
+export interface StreamResult {
   answer: string;
   /** ID message do sự kiện `done` trả về, dùng cho like/dislike. */
   messageId?: string;
@@ -34,7 +34,7 @@ export interface StreamKetQua {
  * Gọi `POST /chat/stream` và phát từng mẩu chữ cho nơi gọi.
  *
  * Vì sao không dùng `EventSource`: nó chỉ gửi được GET, mà câu hỏi phải nằm trong body. Nên đọc
- * luồng bằng `fetch` rồi tự tách khung SSE — định dạng chỉ có hai dòng `event:` và `data:`.
+ * luồng bằng `fetch` rồi tự tách frame SSE — định dạng chỉ có hai dòng `event:` và `data:`.
  *
  * Trả về kết quả đầy đủ sau khi luồng đóng, để giao diện chốt lại lần cuối (đề phòng mẩu cuối
  * bị mất do mạng đứt).
@@ -42,12 +42,12 @@ export interface StreamKetQua {
 export async function askChatStream(
   payload: ChatRequest,
   hooks: {
-    onMeta?: (meta: NonNullable<StreamKetQua["meta"]>) => void;
+    onMeta?: (meta: NonNullable<StreamResult["meta"]>) => void;
     onDelta?: (text: string) => void;
     signal?: AbortSignal;
   } = {},
-): Promise<StreamKetQua> {
-  const phan_hoi = await fetch(`${API_BASE_URL}/chat/stream`, {
+): Promise<StreamResult> {
+  const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -58,67 +58,67 @@ export async function askChatStream(
     signal: hooks.signal,
   });
 
-  if (!phan_hoi.ok || !phan_hoi.body) {
+  if (!response.ok || !response.body) {
     // Lỗi ở tầng HTTP (422/429/503) — đọc `detail` như đường không stream để hiện đúng nguyên nhân.
-    let thong_diep = `Máy chủ trả lỗi ${phan_hoi.status}.`;
+    let message = `Máy chủ trả lỗi ${response.status}.`;
     try {
-      const du_lieu = (await phan_hoi.json()) as { detail?: unknown };
-      if (typeof du_lieu.detail === "string" && du_lieu.detail.trim()) {
-        thong_diep = du_lieu.detail;
+      const data = (await response.json()) as { detail?: unknown };
+      if (typeof data.detail === "string" && data.detail.trim()) {
+        message = data.detail;
       }
     } catch {
       // body không phải JSON — giữ thông điệp mặc định
     }
-    throw new Error(thong_diep);
+    throw new Error(message);
   }
 
-  const ket_qua: StreamKetQua = { answer: "", meta: null, streamed: false };
-  const doc = phan_hoi.body.getReader();
-  const giai_ma = new TextDecoder();
-  let dem = "";
+  const result: StreamResult = { answer: "", meta: null, streamed: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
 
-  const xu_ly_khung = (khung: string) => {
-    let ten = "";
-    let du_lieu = "";
-    for (const dong of khung.split("\n")) {
-      if (dong.startsWith("event: ")) ten = dong.slice(7).trim();
-      else if (dong.startsWith("data: ")) du_lieu += dong.slice(6);
+  const handleFrame = (frame: string) => {
+    let event = "";
+    let data = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event: ")) event = line.slice(7).trim();
+      else if (line.startsWith("data: ")) data += line.slice(6);
     }
-    if (!ten || !du_lieu) return;
+    if (!event || !data) return;
 
-    const da_doc = JSON.parse(du_lieu) as Record<string, unknown>;
-    if (ten === "meta") {
-      ket_qua.meta = da_doc as unknown as StreamKetQua["meta"];
-      hooks.onMeta?.(ket_qua.meta as NonNullable<StreamKetQua["meta"]>);
-    } else if (ten === "delta") {
-      const manh = String(da_doc.text ?? "");
-      ket_qua.answer += manh;
-      hooks.onDelta?.(manh);
-    } else if (ten === "done") {
+    const parsed = JSON.parse(data) as Record<string, unknown>;
+    if (event === "meta") {
+      result.meta = parsed as unknown as StreamResult["meta"];
+      hooks.onMeta?.(result.meta as NonNullable<StreamResult["meta"]>);
+    } else if (event === "delta") {
+      const piece = String(parsed.text ?? "");
+      result.answer += piece;
+      hooks.onDelta?.(piece);
+    } else if (event === "done") {
       // `done` là bản chốt: nếu nội dung lệch với những gì đã nhận, tin bản chốt.
-      ket_qua.answer = String(da_doc.answer ?? ket_qua.answer);
-      ket_qua.streamed = Boolean(da_doc.streamed);
-      if (typeof da_doc.message_id === "string") {
-        ket_qua.messageId = da_doc.message_id;
+      result.answer = String(parsed.answer ?? result.answer);
+      result.streamed = Boolean(parsed.streamed);
+      if (typeof parsed.message_id === "string") {
+        result.messageId = parsed.message_id;
       }
-    } else if (ten === "error") {
-      throw new Error(String(da_doc.message ?? "Luồng trả lời bị đứt."));
+    } else if (event === "error") {
+      throw new Error(String(parsed.message ?? "Luồng trả lời bị đứt."));
     }
   };
 
   for (;;) {
-    const { done, value } = await doc.read();
+    const { done, value } = await reader.read();
     if (done) break;
-    dem += giai_ma.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true });
     // Khung SSE ngăn nhau bằng một dòng trống.
-    let vi_tri = dem.indexOf("\n\n");
-    while (vi_tri >= 0) {
-      xu_ly_khung(dem.slice(0, vi_tri));
-      dem = dem.slice(vi_tri + 2);
-      vi_tri = dem.indexOf("\n\n");
+    let index = buffer.indexOf("\n\n");
+    while (index >= 0) {
+      handleFrame(buffer.slice(0, index));
+      buffer = buffer.slice(index + 2);
+      index = buffer.indexOf("\n\n");
     }
   }
-  if (dem.trim()) xu_ly_khung(dem);
+  if (buffer.trim()) handleFrame(buffer);
 
-  return ket_qua;
+  return result;
 }

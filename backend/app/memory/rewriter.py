@@ -32,6 +32,7 @@ from backend.app.cost.service import record_usage
 from backend.app.memory.prompt_safety import neutralize_untrusted_text
 from backend.app.memory.types import ProcedureAnchor, SessionMemory
 from backend.app.rag.grounding import CODE_PATTERN
+from backend.app.text_norm import strip_accents
 
 Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
 
@@ -40,7 +41,7 @@ class RewriteError(RuntimeError):
     """Không gọi được model rewrite; caller phải fallback câu gốc."""
 
 
-TAT_SUY_NGHI: dict[str, Any] = {
+DISABLE_THINKING: dict[str, Any] = {
     "chat_template_kwargs": {"enable_thinking": False}
 }
 
@@ -491,6 +492,17 @@ def _inject_anchor(standalone: str, anchor: ProcedureAnchor) -> str | None:
     return candidate
 
 
+_SCOPE_QUALIFIER_PATTERN = re.compile(r"\bcho\s+([^,.;!?]+)", re.IGNORECASE)
+
+
+def _extract_scope_qualifier(value: str) -> str:
+    """Cụm đối tượng sau ``cho`` — dùng để phát hiện đổi phạm vi chủ thể."""
+    match = _SCOPE_QUALIFIER_PATTERN.search(strip_accents(str(value or "")).lower())
+    if not match:
+        return ""
+    return " ".join(match.group(1).split())
+
+
 def _validate(
     payload: RewritePayload,
     original: str,
@@ -578,6 +590,12 @@ def _validate(
         # nhưng recent assistant answer đã có ngữ cảnh trung tâm/địa chỉ/giờ làm việc.
         anchor = None
 
+    if anchor is not None:
+        anchor_qualifier = _extract_scope_qualifier(anchor.name)
+        question_qualifier = _extract_scope_qualifier(original)
+        if question_qualifier and anchor_qualifier != question_qualifier:
+            return None, "anchor_scope_conflict"
+
     retrieval_question = standalone
     if anchor is not None:
         injected = _inject_anchor(standalone, anchor)
@@ -613,7 +631,7 @@ async def _call_qwen(messages: list[dict[str, str]]) -> str:
         "messages": messages,
         "temperature": 0.0,
         "max_tokens": 300,
-        "extra_body": TAT_SUY_NGHI,
+        "extra_body": DISABLE_THINKING,
         "response_format": {"type": "json_object"},
     }
     try:

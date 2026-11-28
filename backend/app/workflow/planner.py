@@ -335,14 +335,14 @@ def _choose_tool(
             }[facet]
             return TOOL_GRAPH, count_intent, (), ""
         if facet in REVERSE_ONLY_FACETS:
-            cap = REVERSE_CAPABILITY.get(facet)
+            level = REVERSE_CAPABILITY.get(facet)
         else:
             # With a code the forward template answers "what is X of this procedure";
             # without one the reverse template starts from an entity.
-            cap = FORWARD_CAPABILITY.get(facet) if codes else REVERSE_CAPABILITY.get(facet)
-        if cap is None:
+            level = FORWARD_CAPABILITY.get(facet) if codes else REVERSE_CAPABILITY.get(facet)
+        if level is None:
             return "", "", (), REASON_UNSUPPORTED_FACET
-        return TOOL_GRAPH, cap.intent, cap.expected_types, ""
+        return TOOL_GRAPH, level.intent, level.expected_types, ""
 
     if facet == Facet.DECISION_NUMBER.value:
         return (TOOL_FACT, "", (), "") if codes else (TOOL_HYBRID, "", (), "")

@@ -1206,19 +1206,19 @@ async def _coverage(
     if not facts:
         return [], []
 
-    tat_ca: set[str] = set()
+    all_facets: set[str] = set()
     for f in facts:
-        tat_ca.update(f.muc_co)
+        all_facets.update(f.muc_co)
 
     co: set[str] = set()
     for c in candidates:
         ma = getattr(c, "procedure_code", None)
-        muc = getattr(c, "section_type", None)
-        if muc and ma in codes:
-            co.add(str(muc))
+        item = getattr(c, "section_type", None)
+        if item and ma in codes:
+            co.add(str(item))
 
     # Giữ thứ tự ổn định để UI không nhảy giữa các lần bấm.
-    return sorted(co), sorted(tat_ca - co)
+    return sorted(co), sorted(all_facets - co)
 
 
 async def _retrieval_response(
@@ -1252,20 +1252,20 @@ async def _retrieval_response(
     ``gate_skipped`` / ``sections_present`` / ``sections_absent``: xem ``_coverage`` và
     ``hybrid.hybrid``.
     """
-    dong = [c.as_dict() for c in candidates]
-    cau_tra_loi, trich_dan, loi_sinh = await _sinh_neu_duoc_hoi(payload, dong)
+    rows = [c.as_dict() for c in candidates]
+    answer, citations, generation_error = await _generate_if_requested(payload, rows)
     return {
         "mode": payload.mode,
         "top_k": payload.top_k,
         "threshold": threshold,
-        "passed": bool(dong),
-        "candidate_count": len(dong),
+        "passed": bool(rows),
+        "candidate_count": len(rows),
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
-        "answer": cau_tra_loi,
-        "answer_error": loi_sinh,
-        "citations": trich_dan,
-        "context": _build_context(dong),
-        "candidates": dong,
+        "answer": answer,
+        "answer_error": generation_error,
+        "citations": citations,
+        "context": _build_context(rows),
+        "candidates": rows,
         "rerank_used": rerank_used,
         "warning": warning,
         # ``refused=True``: hệ thống **chủ động không trả lời** vì điểm liên quan của
@@ -1280,41 +1280,41 @@ async def _retrieval_response(
     }
 
 
-async def _sinh_neu_duoc_hoi(
-    payload: RetrievalTestRequest, dong: list[dict[str, Any]]
+async def _generate_if_requested(
+    payload: RetrievalTestRequest, rows: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, str]], str]:
     """Sinh câu trả lời cho một chế độ truy xuất, nếu người kiểm thử bật ô đó.
 
     Trả ``(câu trả lời, trích dẫn, lỗi)``. Không ném lỗi: đây là trang kiểm thử, một lần sinh
     hỏng không được làm hỏng kết quả truy xuất đã có.
     """
-    if not payload.generate_answer or not dong:
+    if not payload.generate_answer or not rows:
         return "", [], ""
 
     from backend.app.workflow import answer as sinh
 
-    if not sinh.dang_bat():
+    if not sinh.is_enabled():
         return "", [], "chưa cấu hình mô hình sinh câu trả lời"
 
     # Đổi candidate sang cùng kiểu dict mà luồng chính dùng, để **một** bộ dựng ngữ cảnh phục
     # vụ cả hai đường — nếu mỗi bên tự dựng, hai chỗ sẽ trích số hiệu khác nhau.
-    bang_chung = [
+    evidence = [
         {
-            "kind": "faq" if muc.get("intent") else "chunk",
-            "procedure_code": muc.get("procedure_code") or "",
-            "procedure_name": muc.get("procedure_name") or "",
-            "detail_url": muc.get("detail_url") or "",
-            "title": muc.get("title") or muc.get("section_type") or "",
-            "content": muc.get("content") or "",
+            "kind": "faq" if item.get("intent") else "chunk",
+            "procedure_code": item.get("procedure_code") or "",
+            "procedure_name": item.get("procedure_name") or "",
+            "detail_url": item.get("detail_url") or "",
+            "title": item.get("title") or item.get("section_type") or "",
+            "content": item.get("content") or "",
         }
-        for muc in dong[:8]
+        for item in rows[:8]
     ]
 
     try:
-        ket_qua = await sinh.sinh(payload.question, bang_chung)
+        result = await sinh.sinh(payload.question, evidence)
     except sinh.AnswerError as exc:
         return "", [], exc.reason
-    return ket_qua.text, list(ket_qua.citations), ""
+    return result.text, list(result.citations), ""
 
 
 def _graph_response(
@@ -1336,23 +1336,23 @@ def _graph_response(
     # Câu hỏi nhiều ý → evidence có nhiều **phần** (mỗi phần một hình dạng). Trải phẳng
     # để UI và `candidate_count` vẫn đọc được như cũ, nhưng mỗi candidate gắn nhãn phần
     # của nó để người kiểm thử biết dòng nào thuộc ý nào.
-    for phan in evidence.parts:
-        nhan = phan.columns
-        for row in phan.rows:
-            tieu_de = next((row.get(k) for k, _n, _s in nhan if row.get(k)), "")
+    for part in evidence.parts:
+        columns = part.columns
+        for row in part.rows:
+            title = next((row.get(k) for k, _n, _s in columns if row.get(k)), "")
             candidates.append(
                 {
                     "id": f"graph-{len(candidates) + 1}",
                     "source": "graph",
                     "score": 0.0,
                     "passed": True,
-                    "intent": phan.intent,
+                    "intent": part.intent,
                     "section_type": "GRAPH",
-                    "title": str(tieu_de),
+                    "title": str(title),
                     "content": "\n".join(
-                        f"{nhan_cot}: {row[khoa]}"
-                        for khoa, nhan_cot, _tach in nhan
-                        if row.get(khoa)
+                        f"{column_label}: {row[key]}"
+                        for key, column_label, _split in columns
+                        if row.get(key)
                     ),
                     "procedure_code": str(row.get("ma_thu_tuc") or ""),
                     "procedure_name": str(row.get("ten") or ""),
@@ -1364,9 +1364,9 @@ def _graph_response(
                 }
             )
 
-    for chi_so, row in enumerate(evidence.rows, start=1):
-        nhan = graph_query.COLUMNS.get(evidence.template, ())
-        tieu_de = next((row.get(k) for k, _n, _s in nhan if row.get(k)), "")
+    for index, row in enumerate(evidence.rows, start=1):
+        columns = graph_query.COLUMNS.get(evidence.template, ())
+        title = next((row.get(k) for k, _n, _s in columns if row.get(k)), "")
         candidates.append(
             {
                 "id": f"graph-{len(candidates) + 1}",
@@ -1375,9 +1375,11 @@ def _graph_response(
                 "passed": True,
                 "intent": evidence.intent,
                 "section_type": "GRAPH",
-                "title": str(tieu_de),
+                "title": str(title),
                 "content": "\n".join(
-                    f"{nhan_cot}: {row[khoa]}" for khoa, nhan_cot, _tach in nhan if row.get(khoa)
+                    f"{column_label}: {row[key]}"
+                    for key, column_label, _split in columns
+                    if row.get(key)
                 ),
                 "procedure_code": str(row.get("ma_thu_tuc") or ""),
                 "procedure_name": str(row.get("ten") or ""),
@@ -1389,7 +1391,7 @@ def _graph_response(
                 "vector_rank": None,
             }
         )
-        del chi_so
+        del index
 
     return {
         "mode": payload.mode,
@@ -1446,10 +1448,10 @@ async def workflow_ask(payload: WorkflowAskRequest, admin: AdminUser) -> dict[st
     # admin không cần chúng ở mọi lần gọi khác.
     from backend.app.rag import retrieval
 
-    ket_qua = await retrieval.retrieve_full(payload.question)
-    du_lieu = ket_qua.to_dict()
-    du_lieu["summary"] = retrieval.tom_tat(ket_qua)
-    return du_lieu
+    result = await retrieval.retrieve_full(payload.question)
+    data = result.to_dict()
+    data["summary"] = retrieval.summarize(result)
+    return data
 
 
 @router.post("/retrieval/test")
@@ -1539,17 +1541,17 @@ async def retrieval_test(
                 detail=f"Không đọc được metadata cho mã: {', '.join(codes)}.",
             )
 
-        tra_loi = fact_lookup.render_answer(facts)
-        dong = [f.as_dict() for f in facts]
+        answer = fact_lookup.render_answer(facts)
+        rows = [f.as_dict() for f in facts]
         return {
             "mode": payload.mode,
             "top_k": payload.top_k,
             "threshold": None,
             "passed": True,
-            "candidate_count": len(dong),
+            "candidate_count": len(rows),
             # Câu trả lời ghép từ template, **mọi chi tiết đều từ 6 trường whitelist**.
-            "answer": tra_loi,
-            "context": tra_loi,
+            "answer": answer,
+            "context": answer,
             # Mỗi thủ tục là một "candidate" để UI hiện bảng trường có cấu trúc.
             "candidates": [
                 {
@@ -1570,7 +1572,7 @@ async def retrieval_test(
                     "keyword_rank": None,
                     "vector_rank": None,
                 }
-                for f in dong
+                for f in rows
             ],
             "rerank_used": None,
             "warning": "",
@@ -1586,17 +1588,17 @@ async def retrieval_test(
 
     # ── KEYWORD — chỉ BM25, KHÔNG cần embedding ──────────────────────────
     if payload.mode == "keyword":
-        ket_qua = await hybrid.keyword_only(
+        result = await hybrid.keyword_only(
             payload.question, top_k=payload.top_k, codes=codes or None
         )
-        muc_co, muc_thieu = await _coverage(codes, ket_qua)
+        present_facets, missing_facets = await _coverage(codes, result)
         return await _retrieval_response(
             payload,
-            ket_qua,
+            result,
             started,
             threshold=None,
-            sections_present=muc_co,
-            sections_absent=muc_thieu,
+            sections_present=present_facets,
+            sections_absent=missing_facets,
         )
 
     # ── VECTOR và HYBRID — cần embedding ─────────────────────────────────
@@ -1617,25 +1619,25 @@ async def retrieval_test(
     if payload.mode == "vector":
         # Lọc theo mã thủ tục nếu câu hỏi có mã — cùng lý do như nhánh BM25: cosine
         # không "đọc" được chuỗi mã, nên không lọc thì trả thủ tục khác hẳn.
-        ket_qua = await hybrid.vector_only(
+        result = await hybrid.vector_only(
             vector,
             top_k=payload.top_k,
             codes=codes or None,
         )
-        muc_co, muc_thieu = await _coverage(codes, ket_qua)
+        present_facets, missing_facets = await _coverage(codes, result)
         return await _retrieval_response(
             payload,
-            ket_qua,
+            result,
             started,
             threshold=None,
-            sections_present=muc_co,
-            sections_absent=muc_thieu,
+            sections_present=present_facets,
+            sections_absent=missing_facets,
         )
 
     # ── HYBRID — BM25 + vector → RRF (→ rerank nếu bật) ──────────────────
     # Mỗi nhánh lấy rộng hơn ``top_k`` để RRF có nguyên liệu trộn; sau rerank
     # mới cắt về ``top_k``.
-    ket_qua = await hybrid.hybrid(
+    result = await hybrid.hybrid(
         payload.question,
         vector=vector,
         top_k=max(payload.top_k * 3, hybrid.DEFAULT_BRANCH_K),
@@ -1652,58 +1654,58 @@ async def retrieval_test(
     )
 
     # ── Phủ mục: ngữ cảnh có những mục nào của thủ tục, thiếu mục nào ──────
-    hien_co = [c for c in ket_qua.candidates[: payload.top_k]]
-    muc_co, muc_thieu = await _coverage(codes, hien_co)
+    available_facets = [c for c in result.candidates[: payload.top_k]]
+    present_facets, missing_facets = await _coverage(codes, available_facets)
 
-    canh_bao = ""
-    if ket_qua.refused:
-        canh_bao = (
+    warnings = ""
+    if result.refused:
+        warnings = (
             f"Không tìm thấy thông tin phù hợp trong dữ liệu: điểm liên quan của kết quả "
-            f"tốt nhất chỉ {ket_qua.gate_score:.4f} "
+            f"tốt nhất chỉ {result.gate_score:.4f} "
             f"(ngưỡng cổng {settings.reranker_gate_min_score:.2f}). "
             "Hệ thống từ chối trả lời thay vì đưa ngữ cảnh không liên quan vào câu trả lời."
         )
-    elif payload.use_rerank and not ket_qua.rerank_used:
-        canh_bao = (
+    elif payload.use_rerank and not result.rerank_used:
+        warnings = (
             "Rerank KHÔNG chạy được nên kết quả dưới đây chỉ là thứ tự RRF, "
-            f"chưa qua chấm lại: {ket_qua.rerank_error or 'không rõ nguyên nhân'}. "
+            f"chưa qua chấm lại: {result.rerank_error or 'không rõ nguyên nhân'}. "
             "Đừng dùng số liệu này để so sánh với lần có rerank."
         )
-    elif ket_qua.gate_skipped:
+    elif result.gate_skipped:
         # Cổng bị bỏ qua **có chủ ý** — không phải lỗi. Không cảnh báo, chỉ ghi nhận.
-        canh_bao = (
+        warnings = (
             "Cổng từ chối được BỎ QUA vì câu hỏi đã nêu mã thủ tục tồn tại — câu hỏi "
             "mặc nhiên trong phạm vi. Tiết kiệm một lượt rerank; không phải lỗi."
         )
-    elif payload.use_refusal_gate and ket_qua.gate_score is None:
-        canh_bao = (
+    elif payload.use_refusal_gate and result.gate_score is None:
+        warnings = (
             "Cổng từ chối KHÔNG chấm được (rerank lỗi) nên câu hỏi này **chưa được "
-            f"kiểm tra phạm vi**: {ket_qua.rerank_error or 'không rõ nguyên nhân'}. "
+            f"kiểm tra phạm vi**: {result.rerank_error or 'không rõ nguyên nhân'}. "
             "Kết quả vẫn hiện nhưng có thể là ngữ liệu ngoài phạm vi."
         )
 
-    if not ket_qua.refused and codes and not muc_co:
+    if not result.refused and codes and not present_facets:
         # Có mã thủ tục nhưng không lấy được đoạn nào của chính thủ tục đó — dấu hiệu
         # chỉ mục lệch, không phải câu hỏi khó. Phải nói rõ, không để người dùng
         # tưởng đó là câu trả lời.
-        canh_bao = (
-            (canh_bao + " " if canh_bao else "")
+        warnings = (
+            (warnings + " " if warnings else "")
             + f"Không lấy được đoạn văn nào thuộc thủ tục {', '.join(codes)}. "
             "Kết quả dưới đây là từ thủ tục khác nên KHÔNG dùng để trả lời câu hỏi này."
         )
 
     return await _retrieval_response(
         payload,
-        ket_qua.candidates[: payload.top_k],
+        result.candidates[: payload.top_k],
         started,
         threshold=None,
         # None khi không bật: UI chỉ hiện nhãn "Đã rerank"/"CHƯA rerank" ở lần có bật,
         # để không gây hiểu nhầm là mode này luôn đi qua rerank.
-        rerank_used=ket_qua.rerank_used if payload.use_rerank else None,
-        warning=canh_bao,
-        refused=ket_qua.refused,
-        gate_score=ket_qua.gate_score,
-        gate_skipped=ket_qua.gate_skipped,
-        sections_present=muc_co,
-        sections_absent=muc_thieu,
+        rerank_used=result.rerank_used if payload.use_rerank else None,
+        warning=warnings,
+        refused=result.refused,
+        gate_score=result.gate_score,
+        gate_skipped=result.gate_skipped,
+        sections_present=present_facets,
+        sections_absent=missing_facets,
     )

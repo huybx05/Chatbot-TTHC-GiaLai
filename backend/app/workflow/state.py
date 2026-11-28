@@ -168,7 +168,7 @@ class ClarifyInfo(TypedDict):
 #: Danh sách **đóng** là chủ ý: mô hình chỉ được chọn trong đây, còn mã nguồn ánh xạ thẳng sang
 #: ``section_type`` để truy xuất. Dữ liệu có thêm mục mới thì thêm một giá trị vào đây — đó là
 #: cập nhật theo **dữ liệu**, không phải viết thêm luật đoán câu hỏi.
-NEED_HOP_LE: tuple[str, ...] = (
+VALID_NEEDS: tuple[str, ...] = (
     "required_documents",
     "steps",
     "submission_method",

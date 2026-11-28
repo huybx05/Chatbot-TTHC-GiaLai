@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from data_pipeline.crawler.catalog import CatalogEntry
-from data_pipeline.crawler.run import pick_formality_id, slug_tieng_viet
+from data_pipeline.crawler.run import pick_formality_id, slugify_vietnamese
 from data_pipeline.crawler.transform import (
     _administrative_level,
     _description_key,
@@ -127,25 +127,25 @@ ENTRY = CatalogEntry(
 )
 
 
-# ───────────────────────── slug_tieng_viet ─────────────────────────
+# ───────────────────────── slugify_vietnamese ─────────────────────────
 
 
 def test_slug_bo_dau_va_ngan_bang_gach_duoi() -> None:
-    assert slug_tieng_viet("Đăng ký, quản lý cư trú") == "Dang_ky_quan_ly_cu_tru"
+    assert slugify_vietnamese("Đăng ký, quản lý cư trú") == "Dang_ky_quan_ly_cu_tru"
 
 
 def test_slug_giu_chu_d_mot_dong() -> None:
-    assert slug_tieng_viet("Đất đai") == "Dat_dai"
+    assert slugify_vietnamese("Đất đai") == "Dat_dai"
 
 
 def test_slug_xu_ly_ten_rong() -> None:
-    assert slug_tieng_viet("") == "KHONG_XAC_DINH"
-    assert slug_tieng_viet("   ") == "KHONG_XAC_DINH"
+    assert slugify_vietnamese("") == "KHONG_XAC_DINH"
+    assert slugify_vietnamese("   ") == "KHONG_XAC_DINH"
 
 
 def test_slug_bo_ky_tu_nguy_hiem() -> None:
     """Ký tự cấm trên Windows không được lọt vào tên thư mục."""
-    result = slug_tieng_viet('Lĩnh vực: "A/B" <C>')
+    result = slugify_vietnamese('Lĩnh vực: "A/B" <C>')
     assert not any(ky_tu in result for ky_tu in '<>:"/\\|?*')
 
     # ───────────────────────── _phi_description ─────────────────────────

@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import text
 
 from backend.app.db.postgres import engine
-from backend.app.rag import embeddings, hybrid
+from backend.app.rag import embeddings, hybrid, linked_components
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +137,51 @@ def _normalize(text: str) -> str:
     return " ".join(strip_accents(text).split())
 
 
+def _name_core(text: str) -> str:
+    """Bỏ tiền tố hình thức để câu dân dã khớp được tên thủ tục."""
+    normalized = _normalize(text)
+    for prefix in ("thu tuc ", "tthc "):
+        if normalized.startswith(prefix):
+            return normalized[len(prefix) :]
+    return normalized
+
+
+def _exact_name_choice(
+    question: str, matches: list[tuple[str, str]]
+) -> tuple[str, str] | None:
+    """Chọn tên chung khi câu không nêu qualifier của tên chuyên biệt.
+
+    ``đăng ký khai sinh`` khớp cả tên chung và tên ``... cho người đã có hồ sơ``.
+    Tên dài chỉ thắng khi các token thừa của nó thực sự có trong câu hỏi.
+    """
+    if not matches:
+        return None
+    question_tokens = set(_normalize(question).split())
+    kept: list[tuple[str, str]] = []
+    for code, name in matches:
+        core = _name_core(name)
+        redundant = False
+        for other_code, other_name in matches:
+            if other_code == code:
+                continue
+            other_core = _name_core(other_name)
+            if not other_core or not core.startswith(other_core + " "):
+                continue
+            extra = set(core[len(other_core) :].split()) - set(other_core.split())
+            if extra and not extra <= question_tokens:
+                redundant = True
+                break
+        if not redundant:
+            kept.append((code, name))
+    if len(kept) == 1:
+        return kept[0]
+    if not kept:
+        return None
+    # Nếu vẫn còn nhiều tên, tên dài nhất là tên người dùng đã nêu đầy đủ.
+    kept.sort(key=lambda item: len(_name_core(item[1])), reverse=True)
+    return kept[0]
+
+
 def _load_names_sync() -> dict[str, str]:
     with engine.connect() as conn:
         rows = (
@@ -171,7 +216,7 @@ def reset_names() -> None:
     _names = None
 
 
-async def resolve_procedure(
+async def _resolve_procedure_impl(
     question: str,
     *,
     codes: list[str] | None = None,
@@ -194,34 +239,44 @@ async def resolve_procedure(
             candidates=[(codes[0], "", 1.0)],
         )
 
-    ten_that = await procedure_names()
+    real_name = await procedure_names()
 
     # ② khớp chính xác: câu hỏi chứa **nguyên tên** thủ tục (đã bỏ dấu).
-    cau = _normalize(question)
-    trung: list[tuple[str, str]] = []
-    for ma, ten in ten_that.items():
-        if not ten:
+    question = _normalize(question)
+    match: list[tuple[str, str]] = []
+    for ma, name in real_name.items():
+        if not name:
             continue
-        if _normalize(ten) and _normalize(ten) in cau:
-            trung.append((ma, ten))
-    if len(trung) == 1:
+        if _name_core(name) and _name_core(name) in question:
+            match.append((ma, name))
+    if len(match) == 1:
         return ProcedureResolution(
-            code=trung[0][0],
-            name=trung[0][1],
+            code=match[0][0],
+            name=match[0][1],
             method="exact_name",
             confidence=1.0,
             note="khớp nguyên tên thủ tục",
-            candidates=[(trung[0][0], trung[0][1], 1.0)],
+            candidates=[(match[0][0], match[0][1], 1.0)],
         )
-    if len(trung) > 1:
-        # Tên thủ tục này là tiền tố của tên khác — không tự chọn.
-        trung.sort(key=lambda kv: len(kv[1]), reverse=True)
+    if len(match) > 1:
+        chosen = _exact_name_choice(question, match)
+        if chosen is not None:
+            return ProcedureResolution(
+                code=chosen[0],
+                name=chosen[1],
+                method="exact_name",
+                confidence=1.0,
+                note="khớp tên thủ tục, ưu tiên tên chung khi câu không nêu qualifier",
+                candidates=[(ma, name, 1.0) for ma, name in match[:RESOLVER_CANDIDATE_LIMIT]],
+            )
+        # Các tên không quan hệ tiền tố với nhau — không tự chọn.
+        match.sort(key=lambda kv: len(kv[1]), reverse=True)
         return ProcedureResolution(
             ambiguous=True,
             method="exact_name",
-            alternatives=[(ma, ten, 1.0) for ma, ten in trung[:3]],
-            candidates=[(ma, ten, 1.0) for ma, ten in trung[:RESOLVER_CANDIDATE_LIMIT]],
-            note=f"{len(trung)} tên thủ tục cùng nằm trong câu hỏi",
+            alternatives=[(ma, name, 1.0) for ma, name in match[:3]],
+            candidates=[(ma, name, 1.0) for ma, name in match[:RESOLVER_CANDIDATE_LIMIT]],
+            note=f"{len(match)} tên thủ tục cùng nằm trong câu hỏi",
         )
 
     # ③ vector — chỉ tới đây mới cần nhúng.
@@ -239,33 +294,33 @@ async def resolve_procedure(
         return ProcedureResolution(note="vector không trả về đoạn nào")
 
     # Điểm cao nhất cho mỗi thủ tục + tên của nó.
-    diem: dict[str, float] = {}
-    ten_theo_ma: dict[str, str] = {}
+    score: dict[str, float] = {}
+    name_by_code: dict[str, str] = {}
     for h in hits:
         if not h.procedure_code:
             continue
-        if h.score > diem.get(h.procedure_code, -1.0):
-            diem[h.procedure_code] = h.score
-            ten_theo_ma[h.procedure_code] = h.procedure_name or ten_that.get(h.procedure_code, "")
+        if h.score > score.get(h.procedure_code, -1.0):
+            score[h.procedure_code] = h.score
+            name_by_code[h.procedure_code] = h.procedure_name or real_name.get(h.procedure_code, "")
 
-    if not diem:
+    if not score:
         return ProcedureResolution(note="các đoạn tìm được không mang mã thủ tục")
 
-    xep = sorted(diem.items(), key=lambda kv: kv[1], reverse=True)
-    ma_dau, diem_dau = xep[0]
-    ung_vien = [
-        (ma, ten_theo_ma.get(ma, ""), d) for ma, d in xep[:RESOLVER_CANDIDATE_LIMIT]
+    ranked = sorted(score.items(), key=lambda kv: kv[1], reverse=True)
+    top_code, top_score = ranked[0]
+    candidates = [
+        (ma, name_by_code.get(ma, ""), d) for ma, d in ranked[:RESOLVER_CANDIDATE_LIMIT]
     ]
 
     # Dưới sàn thấp → câu hỏi **không nói về thủ tục nào**, không phải "mơ hồ".
     # Trả "chưa xác định" để tầng trên nói "ngoài phạm vi", không mời chọn thủ tục.
-    if diem_dau < RESOLVER_FLOOR:
+    if top_score < RESOLVER_FLOOR:
         return ProcedureResolution(
             note=(
-                f"điểm cao nhất {diem_dau:.4f} dưới sàn {RESOLVER_FLOOR} "
+                f"điểm cao nhất {top_score:.4f} dưới sàn {RESOLVER_FLOOR} "
                 "— nhiều khả năng ngoài phạm vi thủ tục hành chính"
             ),
-            candidates=ung_vien,
+            candidates=candidates,
         )
 
     # Trên sàn thấp nhưng **dưới ngưỡng nhận**: câu có nói về một thủ tục nào đó nhưng không
@@ -273,53 +328,110 @@ async def resolve_procedure(
     # sai là tệ hơn nói "chưa xác định được". Đo được: "Hồ sơ làm giấy khai sinh gồm những gì"
     # và "Thủ tục cấp phép bán rượu cần gì" đều rơi vào đây (0,5779 và 0,5583), và trước khi
     # sửa thì cả hai mời chọn 3 thủ tục **không liên quan**.
-    if diem_dau < RESOLVER_MIN_SCORE:
+    if top_score < RESOLVER_MIN_SCORE:
         return ProcedureResolution(
             method="vector",
-            confidence=diem_dau,
+            confidence=top_score,
             note=(
-                f"điểm cao nhất {diem_dau:.4f} dưới ngưỡng nhận {RESOLVER_MIN_SCORE} "
+                f"điểm cao nhất {top_score:.4f} dưới ngưỡng nhận {RESOLVER_MIN_SCORE} "
                 "— chưa xác định được thủ tục nào khớp"
             ),
-            candidates=ung_vien,
+            candidates=candidates,
         )
 
     # Số thủ tục **khác nhau** trong N đoạn đầu — tín hiệu chính (xem docstring).
-    trong_n = {h.procedure_code for h in hits[:RESOLVER_UNIQUE_IN] if h.procedure_code}
+    within_n = {h.procedure_code for h in hits[:RESOLVER_UNIQUE_IN] if h.procedure_code}
 
-    if len(trong_n) == 1:
+    if len(within_n) == 1:
         return ProcedureResolution(
-            code=ma_dau,
-            name=ten_theo_ma.get(ma_dau, ""),
+            code=top_code,
+            name=name_by_code.get(top_code, ""),
             method="vector",
-            confidence=diem_dau,
+            confidence=top_score,
             note=f"top-{RESOLVER_UNIQUE_IN} chỉ có một thủ tục",
-            candidates=ung_vien,
+            candidates=candidates,
         )
 
     # Nhiều thủ tục trong top-N **chưa đủ** để nói "mơ hồ": phải xem thủ tục đầu có vượt
     # nhóm sau hay không. Đo được: câu nêu rõ tên thủ tục vẫn có 3–4 thủ tục khác trong top-5
     # (vì các thủ tục cùng lĩnh vực dùng chung nhiều từ), nhưng thủ tục đầu vượt xa.
-    khac = [(ma, d) for ma, d in xep if ma != ma_dau]
-    gap = diem_dau - (khac[0][1] if khac else 0.0)
+    other = [(ma, d) for ma, d in ranked if ma != top_code]
+    gap = top_score - (other[0][1] if other else 0.0)
     if gap >= RESOLVER_TIE_GAP:
         return ProcedureResolution(
-            code=ma_dau,
-            name=ten_theo_ma.get(ma_dau, ""),
+            code=top_code,
+            name=name_by_code.get(top_code, ""),
             method="vector",
-            confidence=diem_dau,
+            confidence=top_score,
             note=(
                 f"thủ tục đầu vượt thủ tục gần nhất {gap:.4f} "
-                f"(top-{RESOLVER_UNIQUE_IN} có {len(trong_n)} thủ tục khác nhau)"
+                f"(top-{RESOLVER_UNIQUE_IN} có {len(within_n)} thủ tục khác nhau)"
             ),
-            candidates=ung_vien,
+            candidates=candidates,
         )
 
     return ProcedureResolution(
         ambiguous=True,
         method="vector",
-        confidence=diem_dau,
-        alternatives=[(ma, ten_theo_ma.get(ma, ""), d) for ma, d in xep[:3]],
-        candidates=ung_vien,
-        note=(f"{len(trong_n)} thủ tục gần như ngang nhau (chênh {gap:.4f} < {RESOLVER_TIE_GAP})"),
+        confidence=top_score,
+        alternatives=[(ma, name_by_code.get(ma, ""), d) for ma, d in ranked[:3]],
+        candidates=candidates,
+        note=(f"{len(within_n)} thủ tục gần như ngang nhau (chênh {gap:.4f} < {RESOLVER_TIE_GAP})"),
     )
+
+def _refine_linked(question: str, result: ProcedureResolution) -> ProcedureResolution:
+    """Nếu resolver chọn thủ tục cha, hạ xuống thủ tục con khi câu hỏi chỉ nêu con."""
+    if not result.code:
+        # Thủ tục cha không được cạnh tranh với chính thủ tục con của nó. Khi
+        # vector trả cả hai và câu hỏi chỉ nêu một thành phần, chọn thành phần.
+        for candidate in result.candidates:
+            parent_code = str(candidate[0] or "")
+            parent = linked_components.get(parent_code)
+            if parent is None:
+                continue
+            child = linked_components.child_for_question(question, parent.code)
+            if child is None:
+                continue
+            return ProcedureResolution(
+                code=child.code,
+                name=child.name,
+                method="linked_child",
+                confidence=max(result.confidence, 0.9),
+                candidates=result.candidates,
+                note=(
+                    f"câu hỏi nêu thành phần '{child.name}' của thủ tục liên thông "
+                    f"{parent.code}"
+                ),
+            )
+        return result
+    parent = linked_components.get(result.code)
+    if parent is None:
+        return result
+    child = linked_components.child_for_question(question, parent.code)
+    if child is None:
+        return result
+    candidates = [
+        (child.code, child.name, max(result.confidence, 0.9)),
+        (parent.code, parent.name, result.confidence),
+        *result.candidates,
+    ]
+    return ProcedureResolution(
+        code=child.code,
+        name=child.name,
+        method="linked_child",
+        confidence=max(result.confidence, 0.9),
+        candidates=candidates,
+        note=f"câu hỏi nêu thành phần '{child.name}' của thủ tục liên thông {parent.code}",
+    )
+
+
+async def resolve_procedure(
+    question: str,
+    *,
+    codes: list[str] | None = None,
+    get_vector: Callable[[], Awaitable[list[float]]] | None = None,
+) -> ProcedureResolution:
+    """Public resolver: định danh thủ tục, sau đó áp dụng quan hệ liên thông."""
+    result = await _resolve_procedure_impl(question, codes=codes, get_vector=get_vector)
+    # Mã người dùng nêu trực tiếp là chủ thể rõ ràng; không tự đổi sang con.
+    return result if codes else _refine_linked(question, result)

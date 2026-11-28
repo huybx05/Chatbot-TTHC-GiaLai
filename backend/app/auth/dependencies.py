@@ -49,7 +49,7 @@ from backend.app.db.postgres import engine
 ROLE_ORDER = {"client": 0, "admin": 1}
 
 
-def _trich_token(
+def _extract_token(
     authorization: Annotated[str | None, Header()] = None,
     access_token: Annotated[str | None, Cookie()] = None,
 ) -> str | None:
@@ -100,7 +100,7 @@ def get_current_user(
         str | None,
         Cookie(alias="session_id"),
     ] = None,
-    token: Annotated[str | None, Depends(_trich_token)] = None,
+    token: Annotated[str | None, Depends(_extract_token)] = None,
 ) -> dict[str, Any]:
     """Lấy user từ session cookie; fallback JWT cho client API cũ.
 
@@ -137,7 +137,7 @@ def get_optional_user(
         str | None,
         Cookie(alias="session_id"),
     ] = None,
-    token: Annotated[str | None, Depends(_trich_token)] = None,
+    token: Annotated[str | None, Depends(_extract_token)] = None,
 ) -> dict[str, Any] | None:
     """Như ``get_current_user`` nhưng trả ``None`` khi request là khách.
 

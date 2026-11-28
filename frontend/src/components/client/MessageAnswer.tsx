@@ -249,7 +249,7 @@ export default function MessageAnswer({ message }: { message: AssistantMessage }
   };
 
   // Chưa có chữ nào thì cũng chưa nên mời đánh giá.
-  const coChu = message.blocks.some((block) =>
+  const hasText = message.blocks.some((block) =>
     "text" in block
       ? block.text.trim().length > 0
       : block.kind === "citation" || block.kind === "files",
@@ -301,7 +301,7 @@ export default function MessageAnswer({ message }: { message: AssistantMessage }
           <Block key={`${message.id}-${block.kind}-${index}`} block={block} fileMap={fileMap} />
         ))}
 
-        {message.phase || !coChu ? null : (
+        {message.phase || !hasText ? null : (
         <div className="flex items-center gap-1 pt-1 text-text-secondary" aria-label="Đánh giá câu trả lời">
           <button
             type="button"

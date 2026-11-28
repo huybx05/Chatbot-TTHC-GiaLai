@@ -96,7 +96,7 @@ def test_run_section_notes_chi_tra_case_luu_y(monkeypatch) -> None:
     async def fake_section(_codes, _sections):
         return rows, ""
 
-    monkeypatch.setattr(executor.sections, "theo_khia_canh_checked", fake_section)
+    monkeypatch.setattr(executor.sections, "by_facet_checked", fake_section)
     task = Task(
         request_index=0,
         tool="section_lookup",

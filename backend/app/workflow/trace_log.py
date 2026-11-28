@@ -247,7 +247,7 @@ def _coverage(value: object, evidence: object) -> list[dict[str, Any]]:
     ]
 
 
-def _thieu(value: object) -> list[Any]:
+def _missing(value: object) -> list[Any]:
     if not isinstance(value, list):
         return []
     result: list[Any] = []
@@ -374,7 +374,7 @@ def _record(question: str, state: dict[str, Any]) -> dict[str, Any]:
         "answer_error": _short(state.get("answer_error"), _MAX_ERROR_CHARS),
         "refusal": _short(state.get("refusal")),
         "clarify": _clarify(state.get("clarify")),
-        "thieu": _thieu(state.get("thieu")),
+        "thieu": _missing(state.get("thieu")),
         # ── hiểu câu hỏi ─────────────────────────────────────────────────
         "router_source": _short(state.get("router_source")),
         "router_fallback_reason": _short(state.get("router_fallback_reason")),

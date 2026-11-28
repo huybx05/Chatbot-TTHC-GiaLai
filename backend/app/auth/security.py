@@ -36,7 +36,7 @@ cũng bị đẩy ra. Xem ``rotate_refresh_token``.
 
 * **`SECRET_KEY` rỗng vẫn phải chạy được ở chế độ phát triển**, nhưng **không được** im
   lặng chấp nhận ở production — nếu không, mọi token đều ký bằng chuỗi rỗng và ai cũng
-  giả được token admin. Xem ``_kiem_tra_secret``.
+  giả được token admin. Xem ``_validate_secret``.
 * **Không so sánh chuỗi băm bằng `==`** khi kiểm token — phải dùng `secrets.compare_digest`
   để tránh tấn công đo thời gian.
 * **`datetime.utcnow()` đã lỗi thời ở Python 3.12** và trả về datetime *không* có múi giờ,
@@ -77,7 +77,7 @@ TOKEN_TYPE_REFRESH = "refresh"
 # ---------------------------------------------------------------------------
 
 
-def _kiem_tra_secret() -> str:
+def _validate_secret() -> str:
     """Trả khóa ký JWT, từ chối chạy production với khóa mặc định.
 
     Ở ``development`` vẫn cho chạy với khóa mặc định để không chặn người mới — nhưng
@@ -85,14 +85,14 @@ def _kiem_tra_secret() -> str:
     được token ``role=admin``.
     """
     secret = settings.secret_key.strip()
-    yeu = {
+    weak_secrets = {
         "",
         "dev-secret-key-change-in-production",
         "change-me",
         "secret",
         "your-secret-key",
     }
-    if secret and secret not in yeu and len(secret) >= 32:
+    if secret and secret not in weak_secrets and len(secret) >= 32:
         return secret
 
     if settings.app_env.lower() in {"production", "prod"}:
@@ -172,7 +172,7 @@ def create_access_token(
         # `jti` để một access token cụ thể nhận diện được trong nhật ký.
         "jti": uuid.uuid4().hex,
     }
-    return jwt.encode(payload, _kiem_tra_secret(), algorithm=ALGORITHM)
+    return jwt.encode(payload, _validate_secret(), algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict[str, Any] | None:
@@ -182,7 +182,7 @@ def decode_access_token(token: str) -> dict[str, Any] | None:
     access token. Thiếu kiểm tra này là lỗ hổng leo thang quyền.
     """
     try:
-        payload = jwt.decode(token, _kiem_tra_secret(), algorithms=[ALGORITHM])
+        payload = jwt.decode(token, _validate_secret(), algorithms=[ALGORITHM])
     except jwt.PyJWTError:
         return None
     if payload.get("typ") != TOKEN_TYPE_ACCESS:
@@ -197,7 +197,7 @@ def decode_access_token(token: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def _bam_token(token: str) -> str:
+def _hash_token(token: str) -> str:
     """SHA-256 của refresh token. Đủ vì token đã là chuỗi ngẫu nhiên 256-bit."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -228,7 +228,7 @@ def issue_refresh_token(
         ),
         {
             "user_id": user_id,
-            "token_hash": _bam_token(token),
+            "token_hash": _hash_token(token),
             "family_id": str(uuid.uuid4()),
             "user_agent": (user_agent or "")[:500],
             "ip_address": ip_address,
@@ -256,7 +256,7 @@ def find_active_session(conn, token: str):
     Với bảng nhỏ thì rủi ro đo thời gian không lớn, nhưng đây là thói quen đúng và không
     tốn gì.
     """
-    digest = _bam_token(token)
+    digest = _hash_token(token)
     row = conn.execute(
         text(
             """
@@ -298,7 +298,7 @@ def rotate_refresh_token(
     **an toàn hơn**: thu hồi **toàn bộ family** và bắt đăng nhập lại. Người dùng thật bị
     phiền một lần; kẻ tấn công mất quyền truy cập.
     """
-    token_moi = secrets.token_urlsafe(48)
+    new_token = secrets.token_urlsafe(48)
     row = conn.execute(
         text(
             """
@@ -317,8 +317,8 @@ def rotate_refresh_token(
             """
         ),
         {
-            "new_token_hash": _bam_token(token_moi),
-            "old_token_hash": _bam_token(old_token),
+            "new_token_hash": _hash_token(new_token),
+            "old_token_hash": _hash_token(old_token),
             "user_id": user_id,
             "user_agent": (user_agent or "")[:500],
             "ip_address": ip_address,
@@ -326,7 +326,7 @@ def rotate_refresh_token(
         },
     ).first()
     if row is not None:
-        return token_moi
+        return new_token
 
     reused = find_reused_session(conn, old_token)
     if reused is not None:
@@ -346,7 +346,7 @@ def find_reused_session(conn, token: str):
                AND expires_at > NOW()
             """
         ),
-        {"h": _bam_token(token)},
+        {"h": _hash_token(token)},
     ).first()
 
 
@@ -368,7 +368,7 @@ def revoke_session(conn, token: str) -> bool:
         text(
             "UPDATE sessions SET revoked_at = NOW()  WHERE token_hash = :h AND revoked_at IS NULL"
         ),
-        {"h": _bam_token(token)},
+        {"h": _hash_token(token)},
     )
     return bool(result.rowcount)
 

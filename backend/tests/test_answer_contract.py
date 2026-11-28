@@ -85,7 +85,7 @@ def test_node_sinh_returns_the_only_model_response(monkeypatch) -> None:
         return _result("Hồ sơ gồm đơn đề nghị. Thời hạn: chưa có dữ liệu.")
 
     monkeypatch.setattr(answer, "sinh", fake_sinh)
-    monkeypatch.setattr(answer, "dang_bat", lambda: True)
+    monkeypatch.setattr(answer, "is_enabled", lambda: True)
 
     patch = asyncio.run(graph.node_sinh(_state()))
     assert goi["lan"] == 1
@@ -106,7 +106,7 @@ def test_chon_evidence_giu_du_case_va_dedupe() -> None:
         for index in range(20)
     ]
     evidence.append(dict(evidence[0]))
-    chosen = answer._chon_evidence(
+    chosen = answer._select_evidence(
         evidence,
         requests=[{"facet": "required_documents"}],
         coverage=[{"request_index": 0, "status": "covered", "facet": "required_documents"}],
@@ -177,7 +177,7 @@ def test_selection_keeps_evidence_for_later_request() -> None:
     requests = _requests("required_documents", "processing_time", "implementing_agency")
     evidence = [_evidence_for(0, f"hồ sơ {i}") for i in range(8)]
     evidence.append(_evidence_for(2, "Sở Tư pháp thực hiện", "implementing_agency"))
-    chon = answer._chon_evidence(evidence, requests, [], toi_da=12)  # noqa: SLF001
+    chon = answer._select_evidence(evidence, requests, [], limit=12)  # noqa: SLF001
     indexes = [index for index, _ in chon]
     assert indexes.count(0) >= 1
     assert 2 in indexes, "ý cuối vẫn phải có bằng chứng dù ý đầu có nhiều mục"
@@ -233,7 +233,7 @@ def test_node_sinh_reports_empty_model_output(monkeypatch, text) -> None:
         raise answer.AnswerError("mô hình trả chuỗi rỗng")
 
     monkeypatch.setattr(answer, "sinh", fake_sinh)
-    monkeypatch.setattr(answer, "dang_bat", lambda: True)
+    monkeypatch.setattr(answer, "is_enabled", lambda: True)
     patch = asyncio.run(graph.node_sinh(_state()))
     assert patch["answer_error"]
 
@@ -268,7 +268,7 @@ def test_node_sinh_retry_truoc_khi_fallback(monkeypatch) -> None:
         return _result("Hồ sơ gồm đơn đề nghị. Thời hạn giải quyết là 9 ngày.")
 
     monkeypatch.setattr(answer, "sinh", fake_sinh)
-    monkeypatch.setattr(answer, "dang_bat", lambda: True)
+    monkeypatch.setattr(answer, "is_enabled", lambda: True)
 
     state = _state()
     state["thieu"] = []
@@ -297,7 +297,7 @@ def test_node_sinh_fallback_sau_khi_retry_het(monkeypatch) -> None:
         return _result("Hồ sơ gồm đơn đề nghị.")
 
     monkeypatch.setattr(answer, "sinh", fake_sinh)
-    monkeypatch.setattr(answer, "dang_bat", lambda: True)
+    monkeypatch.setattr(answer, "is_enabled", lambda: True)
     monkeypatch.setattr(graph, "ALLOW_RULE_FALLBACK", True)
 
     patch = asyncio.run(graph.node_sinh(_state()))

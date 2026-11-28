@@ -123,6 +123,13 @@ def test_loi_dan_cam_danh_so_va_cam_in_url() -> None:
     assert "không in đường dẫn" in van_ban or "không chép đường dẫn" in van_ban
 
 
+def test_loi_dan_cho_phep_url_khi_duoc_hoi_ro() -> None:
+    van_ban = ans.SYSTEM_PROMPT.lower()
+    assert "đường link" in van_ban
+    assert "xem ở đâu" in van_ban
+    assert "không tự tạo" in van_ban
+
+
 def test_loi_dan_cam_liet_ke_nhung_gi_khong_co() -> None:
     """Mô hình từng thêm đoạn "Dữ liệu chưa ghi nhận các nội dung người dân thường cần…".
 
@@ -158,7 +165,7 @@ def test_khong_co_bang_chung_thi_khong_goi_mo_hinh(monkeypatch: pytest.MonkeyPat
 
 def test_tat_bang_bien_moi_truong(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANSWER_USE_LLM", "0")
-    assert ans.dang_bat() is False
+    assert ans.is_enabled() is False
     with pytest.raises(ans.AnswerError):
         asyncio.run(ans.sinh("câu hỏi", [_muc()]))
 
@@ -290,14 +297,16 @@ def _candidate_dict() -> dict:
 def test_khong_bat_thi_khong_sinh() -> None:
     from backend.app.api import admin
 
-    ra = asyncio.run(admin._sinh_neu_duoc_hoi(_request(generate_answer=False), [_candidate_dict()]))
+    ra = asyncio.run(
+        admin._generate_if_requested(_request(generate_answer=False), [_candidate_dict()])
+    )
     assert ra == ("", [], "")
 
 
 def test_khong_co_ung_vien_thi_khong_sinh() -> None:
     from backend.app.api import admin
 
-    ra = asyncio.run(admin._sinh_neu_duoc_hoi(_request(), []))
+    ra = asyncio.run(admin._generate_if_requested(_request(), []))
     assert ra == ("", [], "")
 
 
@@ -305,7 +314,7 @@ def test_trang_kiem_thu_tat_mo_hinh_thi_ghi_ly_do(monkeypatch: pytest.MonkeyPatc
     from backend.app.api import admin
 
     monkeypatch.setenv("ANSWER_USE_LLM", "0")
-    cau, trich, loi = asyncio.run(admin._sinh_neu_duoc_hoi(_request(), [_candidate_dict()]))
+    cau, trich, loi = asyncio.run(admin._generate_if_requested(_request(), [_candidate_dict()]))
     assert cau == "" and trich == []
     assert "chưa cấu hình" in loi
 
@@ -314,7 +323,7 @@ def test_sinh_loi_khong_lam_hong_ket_qua_truy_xuat(monkeypatch: pytest.MonkeyPat
     from backend.app.api import admin
 
     _gia_lap(monkeypatch, noi_dung="", loi=RuntimeError("boom"))
-    cau, trich, loi = asyncio.run(admin._sinh_neu_duoc_hoi(_request(), [_candidate_dict()]))
+    cau, trich, loi = asyncio.run(admin._generate_if_requested(_request(), [_candidate_dict()]))
     assert cau == "" and trich == []
     assert loi, "phải trả lý do thay vì ném lỗi ra ngoài"
 
@@ -323,7 +332,7 @@ def test_sinh_thanh_cong_tra_cau_tra_loi(monkeypatch: pytest.MonkeyPatch) -> Non
     from backend.app.api import admin
 
     _gia_lap(monkeypatch, noi_dung="Hồ sơ gồm 3 loại giấy tờ [1].")
-    cau, trich, loi = asyncio.run(admin._sinh_neu_duoc_hoi(_request(), [_candidate_dict()]))
+    cau, trich, loi = asyncio.run(admin._generate_if_requested(_request(), [_candidate_dict()]))
     assert cau == "Hồ sơ gồm 3 loại giấy tờ [1]."
     assert trich[0]["procedure_code"] == "1.004873"
     assert loi == ""
@@ -339,7 +348,7 @@ def test_mac_dinh_la_bat(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANSWER_USE_LLM", raising=False)
     monkeypatch.setattr(ans.settings, "synthesizer_model_name", "deepseek-flash")
     monkeypatch.setattr(ans.settings, "deepseek_base_url", "https://api.deepseek.com")
-    assert ans.dang_bat() is True
+    assert ans.is_enabled() is True
 
 
 def test_chi_tat_khi_dat_bang_0(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -347,6 +356,6 @@ def test_chi_tat_khi_dat_bang_0(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ans.settings, "deepseek_base_url", "https://api.deepseek.com")
     for gia_tri in ("0", "false", "off", "no"):
         monkeypatch.setenv("ANSWER_USE_LLM", gia_tri)
-        assert ans.dang_bat() is False, f"{gia_tri} phải tắt"
+        assert ans.is_enabled() is False, f"{gia_tri} phải tắt"
     monkeypatch.setenv("ANSWER_USE_LLM", "1")
-    assert ans.dang_bat() is True
+    assert ans.is_enabled() is True

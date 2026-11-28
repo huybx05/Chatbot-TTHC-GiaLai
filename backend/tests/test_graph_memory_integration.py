@@ -37,7 +37,7 @@ def test_node_router_gan_resolution_khi_codes_da_co(monkeypatch: pytest.MonkeyPa
             1,
         )
 
-    monkeypatch.setattr(graph, "_chon_nhanh", fake_chon_nhanh)
+    monkeypatch.setattr(graph, "_select_branch", fake_chon_nhanh)
 
     state = new_state("Thủ tục 1.001699 cần gì?")
     state["codes"] = ["1.001699"]
@@ -52,7 +52,7 @@ def test_node_router_gan_resolution_khi_codes_da_co(monkeypatch: pytest.MonkeyPa
     assert patch["candidate_procedures"][0]["code"] == "1.001699"
 
 
-def test_node_ket_thuc_tao_answered_procedure_khi_co_evidence() -> None:
+def test_node_finish_tao_answered_procedure_khi_co_evidence() -> None:
     state = new_state("Thủ tục 1.001699 cần gì?")
     state["branch_signal"] = "ok"
     state["evidence"] = [{"kind": "section", "procedure_code": "1.001699"}]
@@ -63,14 +63,14 @@ def test_node_ket_thuc_tao_answered_procedure_khi_co_evidence() -> None:
         "source": "grounding",
     }
 
-    patch = asyncio.run(graph.node_ket_thuc(state))
+    patch = asyncio.run(graph.node_finish(state))
 
     assert patch["outcome"] == "answered"
     assert patch["answered_procedure"]["code"] == "1.001699"
     assert patch["answered_procedure"]["source"] == "grounded"
 
 
-def test_sau_khi_router_tu_choi_khi_signal_empty() -> None:
+def test_after_router_tu_choi_khi_signal_empty() -> None:
     state = new_state("Tôi làm rơi chứng chỉ, xin lại thủ tục nào?")
     state["branch"] = ""
     state["branch_signal"] = "empty"
@@ -86,10 +86,10 @@ def test_sau_khi_router_tu_choi_khi_signal_empty() -> None:
         "unsupported": [],
     }
 
-    assert graph.sau_khi_router(state) == graph.TU_CHOI
+    assert graph.after_router(state) == graph.REFUSE_NODE
 
 
-def test_node_dinh_danh_gan_thu_tuc_tu_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_node_resolve_gan_thu_tuc_tu_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_embed(_question: str) -> list[float]:
         return [0.1, 0.2]
 
@@ -108,7 +108,7 @@ def test_node_dinh_danh_gan_thu_tuc_tu_memory(monkeypatch: pytest.MonkeyPatch) -
         }
     }
 
-    patch = asyncio.run(graph.node_dinh_danh(state))
+    patch = asyncio.run(graph.node_resolve(state))
 
     assert patch["codes"] == ["1.001699"]
     assert patch["needs_antecedent"] is False
@@ -186,7 +186,7 @@ def test_followup_hai_y_giu_ma_memory_thay_vi_candidate_vector(
     monkeypatch.setattr(graph.grounding, "ground_frame", fake_ground)
 
     decision, _, parsed_frame, groundings, _ = asyncio.run(
-        graph._chon_nhanh(
+        graph._select_branch(
             resolution.question,
             resolution,
             memory=memory,

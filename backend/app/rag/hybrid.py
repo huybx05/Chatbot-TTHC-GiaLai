@@ -119,7 +119,7 @@ ES_SOURCE = [
 #: Dùng để **lọc cứng** thay vì để BM25 tự đoán. Lý do đo được: mã thủ tục **không**
 #: nằm trong header của chunk (header chỉ có tên thủ tục, lĩnh vực, nguồn), và
 #: ``1.115374`` chỉ xuất hiện trong content của **1/7** chunk của nó. Vì vậy khi câu hỏi
-#: vừa có mã vừa có từ chung, từ chung thắng:
+#: vừa có mã vừa có từ common, từ common thắng:
 #:
 #:     "1.115374"            → khớp 1.115374 / GENERAL_INFO    =  8,53
 #:     "thời hạn giải quyết"  → khớp PROCESSING_TIME 5 thủ tục = 18,42  ← thắng
@@ -153,7 +153,7 @@ def _build_query(question: str, codes: list[str] | None = None) -> dict[str, Any
     trong câu so sánh — "1.115362 khác gì 1.115369?". Lọc một mã sẽ giấu hẳn thủ tục
     kia, không trả lời được câu hỏi.
     """
-    chung: dict[str, Any] = {
+    common: dict[str, Any] = {
         "multi_match": {
             "query": question,
             "fields": ES_FIELDS,
@@ -161,14 +161,14 @@ def _build_query(question: str, codes: list[str] | None = None) -> dict[str, Any
         }
     }
 
-    loc = codes if codes is not None else extract_codes(question)
-    if not loc:
-        return chung
+    filtered = codes if codes is not None else extract_codes(question)
+    if not filtered:
+        return common
 
     return {
         "bool": {
-            "must": [chung],
-            "filter": [{"terms": {"procedure_code": loc}}],
+            "must": [common],
+            "filter": [{"terms": {"procedure_code": filtered}}],
         }
     }
 
@@ -249,16 +249,16 @@ def _search_es(question: str, top_k: int, codes: list[str] | None = None) -> dic
     """
     client = _es_client()
     index = settings.elasticsearch_index or "chatbot_tthc"
-    loc = codes if codes is not None else extract_codes(question)
+    filtered = codes if codes is not None else extract_codes(question)
 
     response = client.search(
         index=index,
-        query=_build_query(question, loc),
+        query=_build_query(question, filtered),
         size=int(top_k),
         _source=ES_SOURCE,
     )
 
-    if not response["hits"]["hits"] and loc:
+    if not response["hits"]["hits"] and filtered:
         logger.info("Không thủ tục nào khớp mã trong câu hỏi, tìm lại không lọc mã")
         response = client.search(
             index=index,
@@ -290,7 +290,7 @@ async def keyword_only(
     async chỉ để tránh thread.
 
     ``codes``: mã thủ tục để **lọc cứng**. ``None`` = tự trích từ câu hỏi; truyền vào
-    khi tầng gọi đã trích một lần và muốn dùng chung cho cả nhánh vector.
+    khi tầng gọi đã trích một lần và muốn dùng common cho cả nhánh vector.
     """
     if not question.strip():
         return []
@@ -303,10 +303,10 @@ async def keyword_only(
             errors.append(f"Elasticsearch: {type(exc).__name__}: {str(exc)[:100]}")
         return []
 
-    ket_qua: list[Candidate] = []
-    for hang, hit in enumerate(response["hits"]["hits"], start=1):
+    result: list[Candidate] = []
+    for rank, hit in enumerate(response["hits"]["hits"], start=1):
         src: dict[str, Any] = hit["_source"]
-        ket_qua.append(
+        result.append(
             Candidate(
                 chunk_id=str(src.get("section_id") or hit["_id"]),
                 procedure_code=str(src.get("procedure_code") or ""),
@@ -319,10 +319,10 @@ async def keyword_only(
                 source="keyword",
                 # Nhánh này chỉ có BM25 — dùng cho nhãn nguồn trên UI.
                 by_keyword=True,
-                keyword_rank=hang,
+                keyword_rank=rank,
             )
         )
-    return ket_qua
+    return result
 
 
 async def vector_only(
@@ -339,7 +339,7 @@ async def vector_only(
     Đo thực nghiệm: câu ``"Thủ tục 1.115374 có thời hạn giải quyết bao lâu?"`` — nhánh
     BM25 lọc đúng mã nên trả toàn chunk của ``1.115374``, nhưng nhánh vector **không
     lọc** nên trả ``1.013229`` (thủ tục cấp phép xây dựng). Cosine không "đọc" được
-    chuỗi mã, nên nó coi câu hỏi chỉ gồm các từ chung.
+    chuỗi mã, nên nó coi câu hỏi chỉ gồm các từ common.
 
     Hệ quả khi RRF trộn hai nhánh: kết quả hybrid là ``1.115345`` — **sai**, trong khi
     BM25 một mình đã đúng. Lọc cùng một bộ mã cho cả hai nhánh thì mới trộn được.
@@ -373,10 +373,10 @@ async def vector_only(
             errors.append(f"Qdrant: {type(exc).__name__}: {str(exc)[:100]}")
         return []
 
-    ket_qua: list[Candidate] = []
-    for hang, point in enumerate(response.points, start=1):
+    result: list[Candidate] = []
+    for rank, point in enumerate(response.points, start=1):
         p: dict[str, Any] = point.payload or {}
-        ket_qua.append(
+        result.append(
             Candidate(
                 chunk_id=str(p.get("section_id") or ""),
                 procedure_code=str(p.get("procedure_code") or ""),
@@ -389,10 +389,10 @@ async def vector_only(
                 source="vector",
                 # Nhánh này chỉ có vector.
                 by_vector=True,
-                vector_rank=hang,
+                vector_rank=rank,
             )
         )
-    return ket_qua
+    return result
 
 
 # ── Trộn ─────────────────────────────────────────────────────────────────
@@ -440,34 +440,34 @@ def reciprocal_rank_fusion(
     Vẫn giữ nhánh keyword vì nó là nguồn **từ khoá chính xác** (mã thủ tục, số văn bản)
     mà cosine không nắm được; chỉ là nó phải yếu, không được ngang hàng vector.
     """
-    hang_so = settings.rrf_k_constant if k is None else int(k)
+    constant_rank = settings.rrf_k_constant if k is None else int(k)
     w_kw = settings.rrf_keyword_weight if keyword_weight is None else float(keyword_weight)
     w_vc = settings.rrf_vector_weight if vector_weight is None else float(vector_weight)
 
-    gop: dict[str, Candidate] = {}
-    diem: dict[str, float] = {}
+    merged: dict[str, Candidate] = {}
+    score: dict[str, float] = {}
     #: Nhánh nào đã tìm ra chunk — để UI cho biết chunk đến từ BM25, vector hay cả hai.
-    nguon: dict[str, set[str]] = {}
+    source: dict[str, set[str]] = {}
     #: Thứ hạng trong từng nhánh. Trên bộ dữ liệu nhỏ, cờ đúng/sai không phân biệt được
     #: (cả hai nhánh đều tìm ra gần như mọi chunk) nên phải giữ thứ hạng.
-    hang_nhanh: dict[str, dict[str, int]] = {}
+    branch_rank: dict[str, dict[str, int]] = {}
 
-    for nhanh, danh_sach, trong_so in (
+    for branch, candidates, weight in (
         ("keyword", keyword_hits, w_kw),
         ("vector", vector_hits, w_vc),
     ):
-        for hang, candidate in enumerate(danh_sach, start=1):
+        for rank, candidate in enumerate(candidates, start=1):
             if not candidate.chunk_id:
                 continue
-            diem[candidate.chunk_id] = diem.get(candidate.chunk_id, 0.0) + trong_so / (
-                hang_so + hang
+            score[candidate.chunk_id] = score.get(candidate.chunk_id, 0.0) + weight / (
+                constant_rank + rank
             )
-            nguon.setdefault(candidate.chunk_id, set()).add(nhanh)
-            hang_nhanh.setdefault(candidate.chunk_id, {})[nhanh] = hang
+            source.setdefault(candidate.chunk_id, set()).add(branch)
+            branch_rank.setdefault(candidate.chunk_id, {})[branch] = rank
             # Giữ bản ghi đầu tiên gặp; nội dung hai bên giống nhau vì cùng chunk.
-            gop.setdefault(candidate.chunk_id, candidate)
+            merged.setdefault(candidate.chunk_id, candidate)
 
-    ket_qua = [
+    result = [
         Candidate(
             chunk_id=cu.chunk_id,
             procedure_code=cu.procedure_code,
@@ -476,17 +476,17 @@ def reciprocal_rank_fusion(
             title=cu.title,
             content=cu.content,
             detail_url=cu.detail_url,
-            score=diem[chunk_id],
+            score=score[chunk_id],
             source="hybrid",
-            by_keyword="keyword" in nguon[chunk_id],
-            by_vector="vector" in nguon[chunk_id],
-            keyword_rank=hang_nhanh[chunk_id].get("keyword"),
-            vector_rank=hang_nhanh[chunk_id].get("vector"),
+            by_keyword="keyword" in source[chunk_id],
+            by_vector="vector" in source[chunk_id],
+            keyword_rank=branch_rank[chunk_id].get("keyword"),
+            vector_rank=branch_rank[chunk_id].get("vector"),
         )
-        for chunk_id, cu in gop.items()
+        for chunk_id, cu in merged.items()
     ]
-    ket_qua.sort(key=lambda c: c.score, reverse=True)
-    return ket_qua
+    result.sort(key=lambda c: c.score, reverse=True)
+    return result
 
 
 async def hybrid(
@@ -565,13 +565,13 @@ async def hybrid(
     """
     # Hai việc khác nhau, hai nguồn khác nhau:
     #
-    # * ``loc`` — **lọc tìm kiếm**. Không có mã xác thực thì vẫn lọc theo mã khớp hình dạng
+    # * ``filtered`` — **lọc tìm kiếm**. Không có mã xác thực thì vẫn lọc theo mã khớp hình dạng
     #   trong câu: mã bịa sẽ khớp 0 đoạn, và đó là kết quả đúng. Bỏ bước lọc này thì câu
     #   *"thủ tục 1.999999 nộp ở đâu"* trả về đoạn của **thủ tục khác** — lỗi đã đo được sau
     #   khi sửa cổng.
-    # * ``da_dinh_danh`` — **quyền bỏ cổng**. Chỉ mã đã xác thực (tầng ① tra PostgreSQL) mới
+    # * ``identified`` — **quyền bỏ cổng**. Chỉ mã đã xác thực (tầng ① tra PostgreSQL) mới
     #   có quyền đó.
-    loc = list(codes) if codes else extract_codes(question)
+    filtered = list(codes) if codes else extract_codes(question)
     keyword_query = (keyword_question or question).strip() or question
 
     # ── ĐÃ ĐỊNH DANH ĐƯỢC THỦ TỤC → câu hỏi mặc nhiên trong phạm vi, bỏ cổng ──
@@ -584,28 +584,28 @@ async def hybrid(
     # sớm, nhưng vẫn phải báo đúng là cổng bị bỏ qua — nếu không UI sẽ hiện "cổng không
     # chấm được" và người kiểm thử tưởng API hỏng.
     # Bỏ cổng chỉ khi mã **đã được xác thực** ở tầng trên (truyền vào ``codes``).
-    # ``loc`` có thể chứa chuỗi khớp regex mà **không tồn tại** trong PostgreSQL — đo được:
+    # ``filtered`` có thể chứa chuỗi khớp regex mà **không tồn tại** trong PostgreSQL — đo được:
     # *"thủ tục 9.999999 cần gì"* vẫn làm cổng bị bỏ qua, vì regex thấy đúng hình dạng mã.
     # Mã đúng/sai chỉ trả lời được bằng bảng ``procedures``, không bằng hình dạng chuỗi.
-    da_dinh_danh = bool(codes)
-    chay_cong = use_gate and not da_dinh_danh
-    bo_qua_cong = use_gate and not chay_cong
+    identified = bool(codes)
+    gate_enabled = use_gate and not identified
+    gate_skipped = use_gate and not gate_enabled
 
-    loi: list[str] = []
+    error: list[str] = []
     keyword_hits, vector_hits = await asyncio.gather(
-        keyword_only(keyword_query, top_k=top_k, codes=loc, errors=loi),
-        vector_only(vector, top_k=top_k, codes=loc or None, errors=loi),
+        keyword_only(keyword_query, top_k=top_k, codes=filtered, errors=error),
+        vector_only(vector, top_k=top_k, codes=filtered or None, errors=error),
     )
 
     fused = reciprocal_rank_fusion(keyword_hits, vector_hits)
     if not fused:
-        return RetrievalOutcome(candidates=[], gate_skipped=bo_qua_cong, errors=loi)
+        return RetrievalOutcome(candidates=[], gate_skipped=gate_skipped, errors=error)
 
     # Import trong hàm để ``reranker`` không bị nạp khi chỉ cần keyword/vector.
     from backend.app.rag import reranker
 
-    nguong_cong = settings.reranker_gate_min_score if gate_min_score is None else gate_min_score
-    nguong_loc = (
+    gate_threshold = settings.reranker_gate_min_score if gate_min_score is None else gate_min_score
+    filter_threshold = (
         settings.chunk_filter_min_score
         if chunk_filter_min_score is None
         else chunk_filter_min_score
@@ -618,19 +618,23 @@ async def hybrid(
             question,
             fused,
             top_n=rerank_top_n,
-            chunk_filter_min_score=nguong_loc,
+            chunk_filter_min_score=filter_threshold,
         )
         candidates = kq.candidates
         rerank_used = kq.rerank_used
         rerank_error = kq.rerank_error
-        gate_score = candidates[0].score if (chay_cong and kq.rerank_used and candidates) else None
+        gate_score = (
+            candidates[0].score
+            if (gate_enabled and kq.rerank_used and candidates)
+            else None
+        )
     else:
         candidates = fused
         rerank_used = False
         rerank_error = ""
         gate_score = None
 
-        if chay_cong:
+        if gate_enabled:
             # Chấm **đúng một** tài liệu: đủ để biết câu hỏi có trong phạm vi không,
             # rẻ hơn ~15 lần so với rerank 15 tài liệu, và **không đổi thứ tự** RRF
             # nên không làm hỏng độ chính xác mục.
@@ -640,35 +644,40 @@ async def hybrid(
             # còn ``RESULT`` ở hạng 2 lại được 0,6219 — **top-1 của RRF không phải top-1
             # của reranker**. Chấm một tài liệu thì câu hỏi hợp lệ bị từ chối oan
             # (0,5983 < 0,60) dù trong danh sách có chunk đạt 0,6219.
-            kiem = await reranker.rerank(
+            check = await reranker.rerank(
                 question,
                 fused[:GATE_SCORE_N],
                 top_n=GATE_SCORE_N,
                 chunk_filter_min_score=0.0,
             )
-            rerank_used = kiem.rerank_used
-            rerank_error = kiem.rerank_error
-            if kiem.rerank_used and kiem.candidates:
-                gate_score = max(c.score for c in kiem.candidates)
+            rerank_used = check.rerank_used
+            rerank_error = check.rerank_error
+            if check.rerank_used and check.candidates:
+                gate_score = max(c.score for c in check.candidates)
         elif use_gate:
             logger.info(
                 "Bỏ cổng vì đã định danh được thủ tục %s — câu hỏi mặc nhiên trong phạm vi",
-                ", ".join(loc),
+                ", ".join(filtered),
             )
 
     # ── Cổng từ chối ─────────────────────────────────────────────────────
     # Chỉ chặn khi **chấm được** điểm. Rerank lỗi thì ``gate_score is None`` → cho đi
     # tiếp (fail open): thà trả ngữ cảnh có thể chưa đủ liên quan, còn hơn chặn oan
     # mọi câu hỏi chỉ vì API ngoài hỏng.
-    if chay_cong and gate_score is not None and gate_score < nguong_cong:
-        logger.info("Cổng từ chối chặn: %.4f < %.2f — %r", gate_score, nguong_cong, question[:60])
+    if gate_enabled and gate_score is not None and gate_score < gate_threshold:
+        logger.info(
+            "Cổng từ chối chặn: %.4f < %.2f — %r",
+            gate_score,
+            gate_threshold,
+            question[:60],
+        )
         return RetrievalOutcome(
             candidates=[],
             rerank_used=rerank_used,
             rerank_error=rerank_error,
             gate_score=gate_score,
             refused=True,
-            errors=loi,
+            errors=error,
         )
 
     return RetrievalOutcome(
@@ -678,5 +687,5 @@ async def hybrid(
         gate_score=gate_score,
         # Cổng bị **bỏ qua có chủ ý** (đã định danh được), khác với cổng không chấm
         # được vì API lỗi. UI phải phân biệt hai trường hợp này.
-        gate_skipped=bo_qua_cong,
+        gate_skipped=gate_skipped,
     )

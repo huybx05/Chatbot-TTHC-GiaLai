@@ -58,7 +58,7 @@ from sqlalchemy import create_engine, text  # noqa: E402
 MIN_PASSWORD_LENGTH = 3
 
 
-def kiem_tra_manh(password: str) -> list[str]:
+def validate_password(password: str) -> list[str]:
     """Trả danh sách lý do mật khẩu bị từ chối. Rỗng nghĩa là đạt.
 
     **Không còn ràng buộc về độ mạnh.** Trước đây hàm này bắt tối thiểu 10 ký tự, 2 nhóm
@@ -81,7 +81,7 @@ def kiem_tra_manh(password: str) -> list[str]:
     return []
 
 
-def lay_password(args: argparse.Namespace) -> str:
+def get_password(args: argparse.Namespace) -> str:
     """Lấy mật khẩu từ biến môi trường hoặc hỏi ẩn. Không nhận từ đối số dòng lệnh."""
     tu_env = os.getenv("TTHC_SEED_PASSWORD")
     if tu_env:
@@ -95,15 +95,15 @@ def lay_password(args: argparse.Namespace) -> str:
         )
         raise SystemExit(2)
 
-    lan1 = getpass.getpass("Mật khẩu: ")
-    lan2 = getpass.getpass("Nhập lại: ")
-    if lan1 != lan2:
+    first_password = getpass.getpass("Mật khẩu: ")
+    second_password = getpass.getpass("Nhập lại: ")
+    if first_password != second_password:
         print("❌ Hai lần nhập không khớp.", file=sys.stderr)
         raise SystemExit(2)
-    return lan1
+    return first_password
 
 
-def tao_engine():
+def build_engine():
     """Tạo engine SQLAlchemy.
 
     ``DATABASE_URL`` trong ``.env`` đã đúng định dạng SQLAlchemy
@@ -123,7 +123,7 @@ def tao_engine():
     return create_engine(url, pool_pre_ping=True)
 
 
-def liet_ke(engine) -> None:
+def list_users(engine) -> None:
     with engine.connect() as conn:
         rows = conn.execute(
             text(
@@ -138,33 +138,33 @@ def liet_ke(engine) -> None:
     print(f"  {len(rows)} tài khoản:")
     print(f"      {'username':22} {'role':9} {'active':7} {'đăng nhập cuối':22} họ tên")
     for username, role, active, full_name, last in rows:
-        trang_thai = "có" if active else "KHÔNG"
-        cuoi = last.strftime("%Y-%m-%d %H:%M:%S") if last else "chưa bao giờ"
-        print(f"      {username:22} {role:9} {trang_thai:7} {cuoi:22} {full_name}")
+        status_label = "có" if active else "KHÔNG"
+        last_login = last.strftime("%Y-%m-%d %H:%M:%S") if last else "chưa bao giờ"
+        print(f"      {username:22} {role:9} {status_label:7} {last_login:22} {full_name}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         description="Tạo/cập nhật tài khoản quản trị cho trang /admin",
     )
-    ap.add_argument("--username", default="", help="tên đăng nhập")
-    ap.add_argument(
+    parser.add_argument("--username", default="", help="tên đăng nhập")
+    parser.add_argument(
         "--role",
         default="",
         choices=["", "admin", "client"],
         help="quyền: admin (toàn quyền), client (người dùng chatbot)",
     )
-    ap.add_argument("--full-name", default="", help="họ tên hiển thị")
-    ap.add_argument("--email", default="", help="email (tuỳ chọn)")
-    ap.add_argument(
+    parser.add_argument("--full-name", default="", help="họ tên hiển thị")
+    parser.add_argument("--email", default="", help="email (tuỳ chọn)")
+    parser.add_argument(
         "--ask-password",
         action="store_true",
         help="hỏi mật khẩu ẩn (hoặc đặt biến môi trường TTHC_SEED_PASSWORD)",
     )
-    ap.add_argument("--list", action="store_true", help="liệt kê tài khoản rồi thoát")
-    ap.add_argument("--deactivate", action="store_true", help="vô hiệu hoá tài khoản")
-    ap.add_argument("--activate", action="store_true", help="kích hoạt lại tài khoản")
-    args = ap.parse_args(argv)
+    parser.add_argument("--list", action="store_true", help="liệt kê tài khoản rồi thoát")
+    parser.add_argument("--deactivate", action="store_true", help="vô hiệu hoá tài khoản")
+    parser.add_argument("--activate", action="store_true", help="kích hoạt lại tài khoản")
+    args = parser.parse_args(argv)
 
     # Import muộn: chỉ cần khi thực sự băm mật khẩu, giúp `--list` chạy được cả khi
     # chưa cài pwdlib.
@@ -175,10 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         hasher = None
 
-    engine = tao_engine()
+    engine = build_engine()
 
     if args.list:
-        liet_ke(engine)
+        list_users(engine)
         return 0
 
     if not args.username:
@@ -192,19 +192,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with engine.begin() as conn:
-        hien_co = conn.execute(
+        existing_user = conn.execute(
             text("SELECT id, role, is_active FROM users WHERE LOWER(username) = LOWER(:u)"),
             {"u": args.username},
         ).first()
 
         # ── Vô hiệu hoá / kích hoạt ──────────────────────────────────────
         if args.deactivate or args.activate:
-            if not hien_co:
+            if not existing_user:
                 print(f"❌ Không thấy tài khoản {args.username!r}.", file=sys.stderr)
                 return 1
             conn.execute(
                 text("UPDATE users SET is_active = :a WHERE id = :i"),
-                {"a": args.activate, "i": hien_co.id},
+                {"a": args.activate, "i": existing_user.id},
             )
             print(f"  ✅ {args.username}: is_active = {args.activate}")
             if not args.activate:
@@ -215,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
                         "UPDATE sessions SET revoked_at = NOW() "
                         " WHERE user_id = :i AND revoked_at IS NULL"
                     ),
-                    {"i": hien_co.id},
+                    {"i": existing_user.id},
                 ).rowcount
                 print(f"  ✅ Đã thu hồi {n} phiên đang mở")
             return 0
@@ -230,18 +230,18 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-        password = lay_password(args)
-        loi = kiem_tra_manh(password)
-        if loi:
+        password = get_password(args)
+        errors = validate_password(password)
+        if errors:
             print("❌ Mật khẩu không đạt:", file=sys.stderr)
-            for x in loi:
+            for x in errors:
                 print(f"     • {x}", file=sys.stderr)
             return 2
 
         password_hash = hasher.hash(password)
 
-        if hien_co:
-            vai_tro = args.role or hien_co.role
+        if existing_user:
+            role_value = args.role or existing_user.role
             conn.execute(
                 text(
                     "UPDATE users SET password_hash = :h, role = :r, "
@@ -252,10 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 {
                     "h": password_hash,
-                    "r": vai_tro,
+                    "r": role_value,
                     "f": args.full_name,
                     "e": args.email,
-                    "i": hien_co.id,
+                    "i": existing_user.id,
                 },
             )
             # Đổi mật khẩu phải thu hồi mọi phiên cũ — nếu tài khoản bị chiếm, đây là
@@ -265,12 +265,12 @@ def main(argv: list[str] | None = None) -> int:
                     "UPDATE sessions SET revoked_at = NOW() "
                     " WHERE user_id = :i AND revoked_at IS NULL"
                 ),
-                {"i": hien_co.id},
+                {"i": existing_user.id},
             ).rowcount
-            print(f"  ✅ Đã đổi mật khẩu cho {args.username!r} (role={vai_tro})")
+            print(f"  ✅ Đã đổi mật khẩu cho {args.username!r} (role={role_value})")
             print(f"  ✅ Đã thu hồi {n} phiên cũ")
         else:
-            vai_tro = args.role or "client"
+            role_value = args.role or "client"
             conn.execute(
                 text(
                     "INSERT INTO users (username, email, password_hash, role, full_name) "
@@ -280,14 +280,14 @@ def main(argv: list[str] | None = None) -> int:
                     "u": args.username,
                     "e": args.email,
                     "h": password_hash,
-                    "r": vai_tro,
+                    "r": role_value,
                     "f": args.full_name,
                 },
             )
-            print(f"  ✅ Đã tạo tài khoản {args.username!r} (role={vai_tro})")
+            print(f"  ✅ Đã tạo tài khoản {args.username!r} (role={role_value})")
 
     print()
-    liet_ke(engine)
+    list_users(engine)
     print("\n  Tham số băm đã dùng: Argon2id (mặc định của pwdlib)")
     print('  Đăng nhập: POST /api/v1/auth/login  {"username": …, "password": …}')
     return 0

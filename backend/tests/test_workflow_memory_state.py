@@ -39,7 +39,7 @@ def test_node_sinh_dung_original_question(monkeypatch) -> None:
             model="test",
         )
 
-    monkeypatch.setattr(answer_module, "dang_bat", lambda: True)
+    monkeypatch.setattr(answer_module, "is_enabled", lambda: True)
     monkeypatch.setattr(answer_module, "sinh", fake_sinh)
 
     state = new_state("câu đã rewrite (mã 1.001699)")
