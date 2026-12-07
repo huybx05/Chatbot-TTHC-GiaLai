@@ -129,7 +129,8 @@ Quy tắc:
   tự gán mã thủ tục. Dùng rỗng nếu câu chỉ hỏi một thủ tục đã nêu tên/mã.
 - Chỉ trích cụm từ người dùng đã viết. Không biến tên thành mã và không chế mã mới.
 - Dữ kiện hệ thống kèm theo đã được đối chiếu dữ liệu thật; không được phủ nhận chúng.
-- Câu nói về hồ sơ/giấy tờ -> required_documents; mất bao lâu -> processing_time;
+- Câu nói về hồ sơ/giấy tờ, kể cả cách nói "cần chuẩn bị gì", "chuẩn bị những gì",
+  "cần giấy tờ gì" -> required_documents; mất bao lâu -> processing_time;
   nộp ở đâu/ai tiếp nhận hồ sơ -> receiving_agency; chỉ hỏi cách nộp -> submission_method;
   phí/lệ phí -> fee; ai/cơ quan nào xử lý -> implementing_agency; căn cứ/văn bản nào ->
   legal_basis; số quyết định ban hành -> decision_number; nhận được gì -> result;
@@ -650,6 +651,22 @@ def _apply_facet_guards(frame: QuestionFrame, question: str) -> QuestionFrame:
 
     for request in requests:
         text = strip_accents(str(request.get("text") or "")).lower() or normalized
+        # Câu hỏi hồ sơ rất hay dùng cách nói "cần chuẩn bị gì" thay vì
+        # "hồ sơ/giấy tờ". Chỉ sửa khi model đã để general_info để không đè
+        # lên facet khác (phí, thời hạn...).
+        if request.get("facet") == Facet.GENERAL_INFO and any(
+            phrase in normalized
+            for phrase in (
+                "can chuan bi",
+                "chuan bi gi",
+                "chuan bi nhung gi",
+                "can giay to",
+                "giay to gi",
+                "ho so gom",
+                "ho so can",
+            )
+        ):
+            request["facet"] = Facet.REQUIRED_DOCUMENTS
         if request.get("facet") == Facet.IMPLEMENTING_AGENCY and any(
             phrase in text
             for phrase in ("cap thuc hien", "cap nao", "thuc hien o cap")

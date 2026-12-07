@@ -1102,6 +1102,43 @@ def build_graph_list_answer(
     return f"**Có {total} kết quả:**\n{body}"
 
 
+def build_section_count_answer(
+    evidence: Sequence[dict[str, Any]],
+    *,
+    requests: Sequence[dict[str, Any]] = (),
+    coverage: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Đếm các mục section đã truy xuất, không phụ thuộc tên nghiệp vụ.
+
+    Một số câu hỏi dạng "có bao nhiêu hình thức/thủ tục/giấy tờ..." cần đếm
+    các dòng trong một section. Section đã được lấy đủ theo facet, nên đếm
+    evidence là câu trả lời tất định; không để model trả lại nguyên văn context.
+    """
+    if len(requests) != 1:
+        return ""
+    request = requests[0]
+    if str(request.get("operation") or "") != "count":
+        return ""
+    facet = str(request.get("facet") or "")
+    if not facet:
+        return ""
+
+    seen: set[str] = set()
+    for item in evidence:
+        if str(item.get("kind") or "") != "section":
+            continue
+        if str(item.get("facet") or "") != facet:
+            continue
+        content = " ".join(str(item.get("content") or "").split())
+        if content:
+            seen.add(content)
+    if not seen:
+        return ""
+
+    label = FACET_LABELS.get(facet, facet).rstrip(".")
+    return f"Có {len(seen)} {label.lower()}."
+
+
 def build_fallback_answer(
     evidence: Sequence[dict[str, Any]],
     *,
@@ -1450,6 +1487,21 @@ async def sinh(
             tokens_in=0,
             tokens_out=0,
             model="deterministic_graph_list",
+        )
+
+    section_count = build_section_count_answer(
+        evidence, requests=requests, coverage=coverage
+    )
+    if section_count:
+        return AnswerResult(
+            text=section_count,
+            citations=build_citations(
+                evidence, requests=requests, coverage=coverage
+            ),
+            ms=0,
+            tokens_in=0,
+            tokens_out=0,
+            model="deterministic_section_count",
         )
 
     if _is_document_request(requests):

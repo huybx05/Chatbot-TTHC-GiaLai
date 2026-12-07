@@ -85,6 +85,19 @@ def test_ten_khop_khong_dau_va_khac_hoa_thuong() -> None:
     assert so_lan == 0
 
 
+def test_hai_ma_cung_ten_khong_bi_coi_la_mo_ho() -> None:
+    ten = "Tách thửa hoặc hợp thửa đất"
+    kq, so_lan = _run(
+        "Tôi muốn tách thửa hoặc hợp thửa đất",
+        [],
+        names={"1.012784": ten + ".", "1.115343": ten},
+    )
+    assert kq.code == "1.115343"
+    assert kq.method == "exact_name"
+    assert not kq.ambiguous
+    assert so_lan == 0
+
+
 # ── Đường vector: chính sách "1 thủ tục ở top-5" + hai ngưỡng ────────────
 
 

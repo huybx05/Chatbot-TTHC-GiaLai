@@ -2019,8 +2019,13 @@ async def _answer(
     procedure_code: str | None = None
     doc_key: str = ""
 
+    is_count = str(intent or "").startswith("COUNT_")
+
     def finish(ev: GraphEvidence) -> GraphEvidence:
-        code = str(ev.procedure_code or procedure_code or "")
+        # Câu đếm theo cơ quan/cấp/lĩnh vực là câu hỏi độc lập: không gắn
+        # procedure_code của lượt trước vào evidence, tránh câu trả lời mở
+        # đầu bằng một thủ tục không còn liên quan.
+        code = "" if is_count else str(ev.procedure_code or procedure_code or "")
         if code and not ev.procedure_code:
             ev.procedure_code = code
         if code and not ev.detail_url:
@@ -2478,7 +2483,7 @@ async def _answer(
     # ⑤ chủ thể hiển thị: tên thủ tục nếu có, không thì số hiệu văn bản
     if not subject and doc_key:
         subject = document_resolution.unique.name if document_resolution.unique else doc_key
-    if not subject and procedure_code:
+    if not subject and procedure_code and not is_count:
         # Template quan hệ chỉ trả các thủ tục liên quan; neo cần tên của
         # thủ tục gốc để câu trả lời không nhầm mã gốc là "không có dữ liệu".
         try:

@@ -1181,6 +1181,26 @@ async def node_sinh(state: AgentState) -> dict[str, Any]:
     # bật rõ ràng; mặc định không thay câu trả lời của mô hình bằng văn bản
     # dựng tự động từ evidence.
     if ALLOW_RULE_FALLBACK:
+        section_count = answer.build_section_count_answer(
+            evidence,
+            requests=requests,
+            coverage=coverage,
+        )
+        if section_count:
+            return {
+                "answer": section_count,
+                "citations": list(
+                    answer.build_citations(evidence, requests=requests, coverage=coverage)
+                ),
+                "answer_error": "",
+                "verification": {
+                    "status": "fallback",
+                    "issues": issues,
+                    "attempts": MAX_ANSWER_ATTEMPTS,
+                },
+                "timings": {**dict(state.get("timings") or {}), "generate_ms": total_ms},
+                "tokens": {"input": base_in + total_in, "output": base_out + total_out},
+            }
         fallback = answer.build_fallback_answer(
             evidence,
             requests=requests,

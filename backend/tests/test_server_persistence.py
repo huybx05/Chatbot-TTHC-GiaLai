@@ -124,6 +124,31 @@ def test_server_luu_user_va_assistant_tu_metadata_that(
         _delete_user(username)
 
 
+def test_server_luu_cau_hoi_goc_khi_guard_che_pii(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PII chỉ được che trước khi gửi model; bong bóng chat/history giữ câu gốc."""
+    username, headers = _register(client)
+    try:
+        session_id = _create_session(client, headers)
+        _fake_retrieve(monkeypatch)
+        question = "Tôi ở 123 Nguyễn Huệ, Pleiku, cần tách thửa thì làm thế nào?"
+
+        response = client.post(
+            "/chat",
+            headers=headers,
+            json={"question": question, "session_id": session_id},
+        )
+
+        assert response.status_code == 200, response.text
+        rows = _messages(session_id)
+        assert rows[0]["content"] == question
+        assert "[ĐỊA CHỈ]" not in rows[0]["content"]
+    finally:
+        _delete_user(username)
+
+
 def test_server_luu_chuoi_hai_cau_va_memory_doc_lai_duoc(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

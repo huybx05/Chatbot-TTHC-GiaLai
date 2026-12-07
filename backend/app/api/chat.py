@@ -996,6 +996,7 @@ async def chat(
         _ip(request),
         skip=bool(getattr(request.state, "evaluation_mode", False)),
     )
+    display_question = payload.question
     guard = _apply_input_guard(payload, source="chat")
     if guard.action is GuardAction.REFUSE:
         return _guard_chat_response(guard)
@@ -1014,7 +1015,7 @@ async def chat(
         raise HTTPException(status_code=404, detail="FAQ không còn khả dụng.")
     faq_source = "faq"
     await _persist_message(
-        payload, user, role="user", content=payload.question, guest_session_id=guest_id
+        payload, user, role="user", content=display_question, guest_session_id=guest_id
     )
 
     if faq is not None:
@@ -1321,6 +1322,7 @@ async def chat_stream(
         _ip(request),
         skip=bool(getattr(request.state, "evaluation_mode", False)),
     )
+    display_question = payload.question
     guard = _apply_input_guard(payload, source="chat_stream")
     if guard.action is GuardAction.REFUSE:
         return _blocked_stream_response(guard)
@@ -1339,7 +1341,7 @@ async def chat_stream(
         raise HTTPException(status_code=404, detail="FAQ không còn khả dụng.")
     faq_source = "faq"
     await _persist_message(
-        payload, user, role="user", content=payload.question, guest_session_id=guest_id
+        payload, user, role="user", content=display_question, guest_session_id=guest_id
     )
 
     if faq is not None:
@@ -1371,7 +1373,7 @@ async def chat_stream(
             _queue_memory_summary(background_tasks, payload, user)
 
         async def _stream_faq() -> AsyncIterator[str]:
-            yield _sse_event("start", {"question": payload.question})
+            yield _sse_event("start", {"question": display_question})
             yield _sse_event(
                 "meta",
                 {
@@ -1423,7 +1425,7 @@ async def chat_stream(
                 guest_session_id=guest_id,
             )
             # Cùng hình dạng sự kiện với đường chạy thật, để client không phải xử lý hai kiểu.
-            yield _sse_event("start", {"question": payload.question})
+            yield _sse_event("start", {"question": display_question})
             yield _sse_event(
                 "meta",
                 {
@@ -1460,7 +1462,7 @@ async def chat_stream(
         # Mở luồng **trước** khi tra cứu. Nếu chạy đồ thị trước rồi mới trả ``StreamingResponse``
         # thì byte đầu tiên phải chờ trọn 5–7 giây — đúng thứ streaming sinh ra để tránh. Đo
         # được: mẩu đầu về sau 6,7 s, trong khi bản này bắt đầu ngay.
-        yield _sse_event("start", {"question": payload.question})
+        yield _sse_event("start", {"question": display_question})
         started_at = time.perf_counter()
 
         rewrite = await rewrite_question_with_memory(payload.question, memory)

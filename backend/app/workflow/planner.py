@@ -38,6 +38,7 @@ from backend.app.rag.graph_capabilities import (
     Capability,
 )
 from backend.app.rag.grounding import SubjectGrounding
+from backend.app.text_norm import strip_accents
 from backend.app.workflow.question_frame import Facet, QuestionScope, RequestOperation
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -353,8 +354,8 @@ def _choose_tool(
         return (TOOL_FACT, "", (), "") if codes else (TOOL_HYBRID, "", (), "")
 
     if facet in SECTION_FACETS:
-        if operation == RequestOperation.COUNT.value:
-            return "", "", (), REASON_UNSUPPORTED_COUNT
+        # Section có dữ liệu vẫn trả lời được câu đếm/liệt kê (ví dụ số hình
+        # thức nộp). Không chặn theo operation; để bước trả lời đếm từ evidence.
         return (TOOL_SECTION, "", (), "") if codes else (TOOL_HYBRID, "", (), "")
 
     return "", "", (), REASON_UNSUPPORTED_FACET
@@ -458,7 +459,22 @@ def plan_retrieval(
                 ),
                 (),
             )
-            if prior_agency and prior_codes:
+            # Chỉ ghép khi yêu cầu hiện tại thực sự tham chiếu lại cơ quan
+            # vừa nêu ("cơ quan đó", "cơ quan này"...). Nếu người dùng nêu
+            # một cơ quan mới, phải đếm độc lập để không kéo theo thủ tục cũ.
+            current_text = strip_accents(text).lower()
+            refers_to_prior_agency = any(
+                phrase in current_text
+                for phrase in (
+                    "co quan do",
+                    "co quan nay",
+                    "co quan đo",
+                    "co quan vua neu",
+                    "cua no",
+                    "no ban hanh",
+                )
+            )
+            if prior_agency and prior_codes and refers_to_prior_agency:
                 codes = prior_codes
                 lookup_facet = Facet.ISSUING_AGENCY.value
                 composite_count = True

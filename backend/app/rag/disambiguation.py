@@ -110,14 +110,14 @@ async def rerank(
 
     data = await time_cases.load()
     idf = _idf_map(
-        [str(row.get("conditions") or "") for rows in data.values() for row in rows]
+        [str(row.get("dieu_kien") or "") for rows in data.values() for row in rows]
     )
     score: list[Candidate] = []
     for code, name, vector in candidates:
         rows = list(data.get(str(code)) or ())
         coverage = max(
             (
-                _weighted_coverage(text, str(row.get("conditions") or ""), idf)
+                _weighted_coverage(text, str(row.get("dieu_kien") or ""), idf)
                 for row in rows
             ),
             default=0.0,

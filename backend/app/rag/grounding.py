@@ -260,7 +260,13 @@ async def _ground_procedure(
         for code, name, score in (found.candidates or [])
     ]
     if found.code and not found.ambiguous:
-        chosen = _best_candidate(text, candidate_rows)
+        # duplicate_name đã chọn bản ghi đại diện theo tên; không để rerank
+        # theo điểm vector kéo ngược về bản ghi trùng khác.
+        chosen = (
+            None
+            if found.method == "duplicate_name"
+            else _best_candidate(text, candidate_rows)
+        )
         if chosen is not None and chosen.get("code") != found.code:
             return SubjectGrounding(
                 index=index, status="resolved", type="procedure", mention=text,
@@ -282,6 +288,25 @@ async def _ground_procedure(
         )
     if found.ambiguous and found.alternatives:
         alternatives = list(found.alternatives)
+        # Hai mã khác nhau nhưng tên đã chuẩn hoá giống hệt nhau (bản ghi
+        # trùng/khác dấu câu) không phải câu hỏi mơ hồ. Chọn tên ngắn gọn
+        # nhất, rồi theo mã để ổn định; không hardcode mã/thủ tục.
+        normalized_names = {resolver._name_key(name) for _ma, name, _score in alternatives}
+        if len(normalized_names) == 1:
+            chosen = min(alternatives, key=lambda item: (len(item[1]), item[0]))
+            return SubjectGrounding(
+                index=index,
+                status="resolved",
+                type="procedure",
+                mention=text,
+                code=chosen[0],
+                name=chosen[1],
+                method="duplicate_name",
+                score=float(chosen[2]),
+                alternatives=_alternatives(alternatives),
+                candidates=candidate_rows,
+                note="nhiều mã cùng tên; chọn bản ghi tên ngắn gọn nhất",
+            )
         scores = await reranker.rerank_procedure_names(
             resolution.question or text,
             alternatives,

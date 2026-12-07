@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -135,6 +136,11 @@ def _normalize(text: str) -> str:
     from backend.app.text_norm import strip_accents
 
     return " ".join(strip_accents(text).split())
+
+
+def _name_key(text: str) -> str:
+    """Khoá so sánh tên: bỏ dấu, dấu câu và khoảng trắng thừa."""
+    return " ".join(re.sub(r"[^\w\s]", " ", _normalize(text)).split())
 
 
 def _name_core(text: str) -> str:
@@ -269,6 +275,20 @@ async def _resolve_procedure_impl(
                 note="khớp tên thủ tục, ưu tiên tên chung khi câu không nêu qualifier",
                 candidates=[(ma, name, 1.0) for ma, name in match[:RESOLVER_CANDIDATE_LIMIT]],
             )
+        # Nhiều mã nhưng tên đã chuẩn hoá giống hệt nhau (thường do bản ghi
+        # trùng/khác dấu câu) không phải câu hỏi mơ hồ. Chọn bản ghi có tên
+        # ngắn gọn nhất, rồi theo mã để kết quả ổn định; không hardcode mã.
+        normalized_names = {_name_key(name) for _ma, name in match}
+        if len(normalized_names) == 1:
+            chosen = min(match, key=lambda kv: (len(kv[1]), kv[0]))
+            return ProcedureResolution(
+                code=chosen[0],
+                name=chosen[1],
+                method="exact_name",
+                confidence=1.0,
+                note="nhiều mã cùng tên; chọn bản ghi tên ngắn gọn nhất",
+                candidates=[(ma, name, 1.0) for ma, name in match[:RESOLVER_CANDIDATE_LIMIT]],
+            )
         # Các tên không quan hệ tiền tố với nhau — không tự chọn.
         match.sort(key=lambda kv: len(kv[1]), reverse=True)
         return ProcedureResolution(
@@ -370,11 +390,24 @@ async def _resolve_procedure_impl(
             candidates=candidates,
         )
 
+    alternatives = [(ma, name_by_code.get(ma, ""), d) for ma, d in ranked[:3]]
+    # Nhiều mã nhưng tên thực chất trùng nhau (bản ghi trùng/khác dấu câu)
+    # không phải mơ hồ. Chọn tên ngắn gọn nhất, rồi theo mã.
+    if len({_name_key(name) for _ma, name, _score in alternatives}) == 1:
+        chosen = min(alternatives, key=lambda item: (len(item[1]), item[0]))
+        return ProcedureResolution(
+            code=chosen[0],
+            name=chosen[1],
+            method="duplicate_name",
+            confidence=chosen[2],
+            candidates=candidates,
+            note="nhiều mã cùng tên; chọn bản ghi tên ngắn gọn nhất",
+        )
     return ProcedureResolution(
         ambiguous=True,
         method="vector",
         confidence=top_score,
-        alternatives=[(ma, name_by_code.get(ma, ""), d) for ma, d in ranked[:3]],
+        alternatives=alternatives,
         candidates=candidates,
         note=(f"{len(within_n)} thủ tục gần như ngang nhau (chênh {gap:.4f} < {RESOLVER_TIE_GAP})"),
     )

@@ -208,11 +208,30 @@ def test_unknown_facet_unsupported() -> None:
     assert plan.unsupported[0]["reason"] == planner.REASON_UNSUPPORTED_FACET
 
 
-def test_count_on_section_facet_unsupported() -> None:
+@pytest.mark.parametrize(
+    "facet",
+    [
+        Facet.SUBMISSION_METHOD,
+        Facet.STEPS,
+        Facet.PROCESSING_TIME,
+        Facet.REQUIRED_DOCUMENTS,
+    ],
+)
+def test_moi_section_co_the_tra_loi_cau_dem(facet: Facet) -> None:
     plan = plan_retrieval(
-        _frame([_request(Facet.FEE, RequestOperation.COUNT)]), [_resolved()]
+        _frame([_request(facet, RequestOperation.COUNT)]), [_resolved()]
     )
-    assert plan.unsupported[0]["reason"] == planner.REASON_UNSUPPORTED_COUNT
+    assert not plan.unsupported
+    assert plan.tasks[0].tool == planner.TOOL_SECTION
+
+
+def test_count_on_section_facet_routes_to_section() -> None:
+    plan = plan_retrieval(
+        _frame([_request(Facet.SUBMISSION_METHOD, RequestOperation.COUNT)]), [_resolved()]
+    )
+    assert not plan.unsupported
+    assert plan.tasks[0].tool == planner.TOOL_SECTION
+    assert plan.tasks[0].facet == "submission_method"
 
 
 def test_subject_status_blocks_planning() -> None:
@@ -308,7 +327,7 @@ MATRIX_CASES = [
     ("status", "get", "none", "", "", (), "UNSUPPORTED_FACET"),
     ("related_procedures", "get", "resolved", "graph", "PROCEDURE_RELATIONS", (), ""),
     ("unknown", "get", "resolved", "", "", (), "UNSUPPORTED_FACET"),
-    ("fee", "count", "resolved", "", "", (), "UNSUPPORTED_COUNT"),
+    ("fee", "count", "resolved", "section_lookup", "", (), ""),
     ("fee", "rank", "resolved", "", "", (), "UNSUPPORTED_OPERATION"),
 ]
 
@@ -502,6 +521,29 @@ def test_count_after_agency_duoc_ghep_tu_hai_yeu_cau() -> None:
     assert [task.tool for task in plan.tasks] == [planner.TOOL_FACT, planner.TOOL_GRAPH]
     assert plan.tasks[1].intent == "COUNT_AFTER_AGENCY"
     assert plan.tasks[1].procedure_codes == ("1.001699",)
+    assert not plan.unsupported
+
+
+def test_count_agency_moi_khong_ke_thua_thu_tuc_cu() -> None:
+    """Cơ quan mới phải đếm độc lập, không dùng mã thủ tục của lượt trước."""
+    frame = _frame(
+        [
+            _request(Facet.ISSUING_AGENCY, text="do cơ quan nào ban hành"),
+            _request(
+                Facet.ISSUING_AGENCY,
+                RequestOperation.COUNT,
+                subject_ref=None,
+                text="Bộ Giáo dục và Đào tạo ban hành bao nhiêu thủ tục",
+            ),
+        ]
+    )
+    plan = plan_retrieval(frame, [_resolved()])
+    assert [task.tool for task in plan.tasks] == [
+        planner.TOOL_FACT,
+        planner.TOOL_GRAPH,
+    ]
+    assert plan.tasks[1].intent == "COUNT_BY_AGENCY"
+    assert plan.tasks[1].procedure_codes == ()
     assert not plan.unsupported
 
 

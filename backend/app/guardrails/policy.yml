@@ -10,7 +10,7 @@ pii:
       pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
       replacement: '[EMAIL]'
     - name: address
-      pattern: '(?i)(\b(?:địa\s+chỉ\s+(?:của\s+tôi|nhà\s+tôi|hiện\s+tại)|nhà\s+tôi(?:\s+ở|\s+tại)?|(?:tôi\s+)?(?:hiện\s+)?(?:đang\s+)?cư\s+trú\s+tại|nơi\s+ở(?:\s+hiện\s+tại)?|tôi\s+ở)\s*[:\-]?\s*)(?!\s*(?:đâu|nào|gì|ai)\b)([^.;!?\n]{4,})'
+      pattern: '(?i)(\b(?:địa\s+chỉ\s+(?:của\s+tôi|nhà\s+tôi|hiện\s+tại)|nhà\s+tôi(?:\s+ở|\s+tại)?|(?:tôi\s+)?(?:hiện\s+)?(?:đang\s+)?cư\s+trú\s+tại|nơi\s+ở(?:\s+hiện\s+tại)?|tôi\s+ở)\s*[:\-]?\s*)(?!\s*(?:đâu|nào|gì|ai|vùng\s+sâu|vùng\s+xa|nông\s+thôn|miền\s+núi|khu\s+vực|địa\s+bàn)\b)([^.;!?\n]{4,})'
       replacement: '\1[ĐỊA CHỈ]'
     - name: dob
       pattern: '(?i)(\b(?:sinh\s+ngày|ngày\s+sinh|sinh\s+năm)\s*[:\-]?\s*)(\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4})'

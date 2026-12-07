@@ -281,6 +281,59 @@ def test_resolver_ambiguous_keeps_alternatives(monkeypatch) -> None:
     assert [a["code"] for a in items[0].alternatives] == ["1.115345", "1.115350"]
 
 
+def test_hai_ma_cung_ten_duoc_gop_thanh_mot(monkeypatch) -> None:
+    async def fake(_text, *, codes=None, get_vector=None):
+        return resolver.ProcedureResolution(
+            ambiguous=True,
+            alternatives=[
+                ("1.012784", "Tách thửa hoặc hợp thửa đất.", 0.82),
+                ("1.115343", "Tách thửa hoặc hợp thửa đất", 0.81),
+            ],
+            note="hai mã cùng tên",
+        )
+
+    monkeypatch.setattr(resolver, "resolve_procedure", fake)
+
+    def reject(*_args, **_kwargs):
+        raise AssertionError("cùng tên thì không cần gọi reranker")
+
+    monkeypatch.setattr(grounding.reranker, "rerank_procedure_names", reject)
+    items = asyncio.run(
+        ground_frame(_frame([("procedure", "tách thửa")]), _resolution())
+    )
+
+    assert items[0].status == "resolved"
+    assert items[0].code == "1.115343"
+    assert items[0].method == "duplicate_name"
+
+
+def test_duplicate_name_khong_bi_rerank_ghi_de(monkeypatch) -> None:
+    async def fake(_text, *, codes=None, get_vector=None):
+        return resolver.ProcedureResolution(
+            code="1.115343",
+            name="Tách thửa hoặc hợp thửa đất",
+            method="duplicate_name",
+            confidence=0.81,
+            candidates=[
+                ("1.115343", "Tách thửa hoặc hợp thửa đất", 0.81),
+                ("1.012784", "Tách thửa hoặc hợp thửa đất.", 0.82),
+            ],
+        )
+
+    monkeypatch.setattr(resolver, "resolve_procedure", fake)
+
+    def reject(*_args, **_kwargs):
+        raise AssertionError("duplicate_name không được gọi _best_candidate")
+
+    monkeypatch.setattr(grounding, "_best_candidate", reject)
+    items = asyncio.run(
+        ground_frame(_frame([("procedure", "tách thửa")]), _resolution())
+    )
+
+    assert items[0].status == "resolved"
+    assert items[0].code == "1.115343"
+
+
 # ── document and closed-entity mentions ───────────────────────────────────
 
 

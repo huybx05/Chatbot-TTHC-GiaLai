@@ -234,6 +234,25 @@ def test_redacts_personal_address_but_not_agency_address() -> None:
     assert "pii:address" not in question.flags
 
 
+def test_khong_che_cum_mo_ta_dia_ban() -> None:
+    """Cụm mô tả vùng/địa bàn không phải địa chỉ cá nhân cụ thể."""
+    result = guard_input(
+        "Tôi ở vùng sâu vùng xa thì thời gian thực hiện tách thửa là bao lâu?"
+    )
+    assert "vùng sâu vùng xa" in result.question
+    assert "pii:address" not in result.flags
+
+    result = guard_input("Tôi ở nông thôn, cần nộp hồ sơ ở đâu?")
+    assert "nông thôn" in result.question
+    assert "pii:address" not in result.flags
+
+
+def test_van_che_dia_chi_cu_the_sau_toi_o() -> None:
+    result = guard_input("Tôi ở 123 Nguyễn Huệ, Pleiku.")
+    assert "123 Nguyễn Huệ" not in result.question
+    assert "pii:address" in result.flags
+
+
 def test_does_not_redact_person_name() -> None:
     result = guard_input("Tôi tên Nguyễn Văn A, muốn đăng ký khai sinh.")
     assert "Nguyễn Văn A" in result.question

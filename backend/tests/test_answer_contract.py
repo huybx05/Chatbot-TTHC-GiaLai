@@ -48,6 +48,26 @@ def test_request_block_lists_order_and_coverage() -> None:
     assert "3. cơ quan thực hiện — hệ thống chưa hỗ trợ" in block
 
 
+def test_section_count_answer_khong_dua_nguyen_van_context() -> None:
+    items = [
+        _evidence("submission_method", content="Trực tiếp"),
+        _evidence("submission_method", content="Trực tuyến"),
+        _evidence("submission_method", content="Bưu chính"),
+    ]
+    requests = [
+        {
+            "text": "bao nhiêu hình thức nộp",
+            "facet": "submission_method",
+            "operation": "count",
+            "subject_ref": 0,
+        }
+    ]
+
+    text = answer.build_section_count_answer(items, requests=requests)
+
+    assert text == "Có 3 cách thức nộp / nơi nộp."
+
+
 def test_request_block_empty_without_requests() -> None:
     assert build_request_block([], []) == ""
 
