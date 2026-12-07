@@ -247,6 +247,21 @@ def test_khong_che_cum_mo_ta_dia_ban() -> None:
     assert "pii:address" not in result.flags
 
 
+def test_khong_che_tinh_huong_nha_toi() -> None:
+    """`Nhà tôi` chỉ là chủ thể tình huống, không phải địa chỉ."""
+    result = guard_input(
+        "Nhà tôi có 2 lô đất, giờ tôi muốn hợp lại thành 1 thì làm thủ tục nào?"
+    )
+    assert "2 lô đất" in result.question
+    assert "làm thủ tục nào" in result.question
+    assert "pii:address" not in result.flags
+
+    result = guard_input("nhà tôi ở vùng sâu vùng xa thì thời hạn bao nhiêu ngày")
+    assert "vùng sâu vùng xa" in result.question
+    assert "thời hạn bao nhiêu ngày" in result.question
+    assert "pii:address" not in result.flags
+
+
 def test_van_che_dia_chi_cu_the_sau_toi_o() -> None:
     result = guard_input("Tôi ở 123 Nguyễn Huệ, Pleiku.")
     assert "123 Nguyễn Huệ" not in result.question
